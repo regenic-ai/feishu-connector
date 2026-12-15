@@ -184,6 +184,57 @@ describe("LarkCliClient", () => {
     assert.equal(fetched[0].init.headers.Authorization, "Bearer u-test");
   });
 
+  it("lists messages through lark-cli when the user token is DPoP-bound", async () => {
+    const spawned = [];
+    let refreshed = 0;
+    const client = new LarkCliClient({
+      command: "lark-cli",
+      userToken: {
+        async token() {
+          return "u-dpop";
+        },
+        async bound() {
+          return "dpop";
+        },
+        async refresh() {
+          refreshed += 1;
+        },
+        async identity() {
+          return { app_id: "cli_1", user_open_id: "ou_1", brand: "feishu" };
+        },
+        async brand() {
+          return "feishu";
+        },
+      },
+      async fetch() {
+        throw new Error("DPoP messages must not send Bearer");
+      },
+      async spawn(input) {
+        spawned.push(input.command);
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            data: {
+              items: [{ message_id: "om_dpop", msg_type: "text" }],
+              has_more: false,
+            },
+          }),
+          stderr: "",
+          exit_code: 0,
+        };
+      },
+    });
+    const page = await client.listMessages({
+      chat_id: "oc_1",
+      page_size: 20,
+    });
+    assert.equal(refreshed, 0);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0][1], "api");
+    assert.ok(spawned[0].includes("/open-apis/im/v1/messages"));
+    assert.equal(page.items[0].message_id, "om_dpop");
+  });
+
   it("does not fall back to CLI when HTTP is temporarily unhealthy", async () => {
     const spawned = [];
     let attempts = 0;

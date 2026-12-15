@@ -1534,6 +1534,10 @@ export class LarkCliClient implements FeishuImClient {
     params?: FeishuOpenApiParams;
     timeout_ms?: number;
   }): Promise<FeishuDownloadedFile | undefined> {
+    // A DPoP proof cannot be attached here. Callers fall back to lark-cli.
+    if (await this.tokenUsesDpop()) {
+      return undefined;
+    }
     const source = this.options.userToken;
     if (!source) {
       return undefined;
@@ -1572,6 +1576,11 @@ export class LarkCliClient implements FeishuImClient {
     form?: FormData;
     timeout_ms?: number;
   }): Promise<unknown | undefined> {
+    // A DPoP proof cannot be attached here. Callers fall back to lark-cli
+    // without refreshing a token that Bearer cannot present.
+    if (await this.tokenUsesDpop()) {
+      return undefined;
+    }
     const source = this.options.userToken;
     if (!source) {
       return undefined;
