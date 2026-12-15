@@ -15,14 +15,22 @@ export interface LarkCliIdentity {
   brand?: string;
 }
 
+export type LarkStoredTokenType = "bearer" | "dpop";
+
 export interface StoredLarkUserToken {
   access_token: string;
   expires_at?: number;
   refresh_expires_at?: number;
+  token_type?: LarkStoredTokenType;
 }
 
 export interface FeishuUserTokenSource {
   token(): Promise<string | undefined>;
+  /**
+   * How this token may be presented. DPoP-bound tokens cannot be sent as
+   * Bearer; the CLI owns the proof key.
+   */
+  bound?(): Promise<LarkStoredTokenType | undefined>;
   refresh(): Promise<void>;
   identity(): Promise<LarkCliIdentity | undefined>;
   brand(): Promise<string | undefined>;
@@ -45,6 +53,7 @@ export interface LarkUserTokenSourceOptions {
 interface CachedUserToken {
   token: string;
   expires_at?: number;
+  token_type: LarkStoredTokenType;
   brand?: string;
   identity: LarkCliIdentity;
 }
@@ -69,6 +78,11 @@ export function larkCliConfigPath(env: NodeJS.ProcessEnv = process.env): string 
 
 export function larkCliTokenAccount(appId: string, userOpenId: string): string {
   return `${appId}:${userOpenId}`;
+}
+
+/** lark-cli 1.0.101 stores the current user token at `uat:v2:<appId>:<openId>`. */
+export function larkCliTokenAccountV2(appId: string, userOpenId: string): string {
+  return `uat:v2:${larkCliTokenAccount(appId, userOpenId)}`;
 }
 
 export function parseLarkCliIdentity(value: unknown): LarkCliIdentity | undefined {
@@ -115,13 +129,19 @@ export function parseStoredLarkUserToken(value: unknown): StoredLarkUserToken | 
   const expiresAt = numberValue(parsed.expiresAt) ?? numberValue(parsed.expires_at);
   const refreshExpiresAt =
     numberValue(parsed.refreshExpiresAt) ?? numberValue(parsed.refresh_expires_at);
+  const declared = stringValue(parsed.tokenType) ?? stringValue(parsed.token_type);
   return {
     access_token: access,
     ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
     ...(refreshExpiresAt !== undefined
       ? { refresh_expires_at: refreshExpiresAt }
       : {}),
+    ...(declared ? { token_type: storedLarkTokenType(declared) } : {}),
   };
+}
+
+export function storedLarkTokenType(value: string): LarkStoredTokenType {
+  return value.trim().toLowerCase() === "dpop" ? "dpop" : "bearer";
 }
 
 export async function readLarkCliIdentity(
@@ -419,11 +439,18 @@ export function createLarkUserTokenSource(
   async function loadStored(
     found: LarkCliIdentity,
   ): Promise<StoredLarkUserToken | undefined> {
-    const secret = await readSecret(
-      LARK_CLI_KEYCHAIN_SERVICE,
+    const accounts = [
+      larkCliTokenAccountV2(found.app_id, found.user_open_id),
       larkCliTokenAccount(found.app_id, found.user_open_id),
-    );
-    return secret ? parseStoredLarkUserToken(secret) : undefined;
+    ];
+    for (const account of accounts) {
+      const secret = await readSecret(LARK_CLI_KEYCHAIN_SERVICE, account);
+      const stored = secret ? parseStoredLarkUserToken(secret) : undefined;
+      if (stored) {
+        return stored;
+      }
+    }
+    return undefined;
   }
 
   function startRefresh(found: LarkCliIdentity): Promise<void> {
@@ -490,14 +517,28 @@ export function createLarkUserTokenSource(
     tokens.set(key, {
       token: stored.access_token,
       expires_at: stored.expires_at,
+      token_type: stored.token_type ?? "bearer",
       brand: found.brand,
       identity: found,
     });
     return stored.access_token;
   }
 
+  async function bound(): Promise<LarkStoredTokenType | undefined> {
+    const value = await token();
+    if (!value) {
+      return undefined;
+    }
+    const found = await identity();
+    if (!found) {
+      return undefined;
+    }
+    return tokens.get(larkUserTokenCacheKey(found))?.token_type ?? "bearer";
+  }
+
   return {
     token,
+    bound,
     refresh,
     identity,
     async brand() {

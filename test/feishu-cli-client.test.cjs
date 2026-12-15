@@ -1625,6 +1625,54 @@ describe("LarkCliClient", () => {
     resetFeishuChatListCache();
   });
 
+  it("loads catalog chats through lark-cli when the user token is DPoP-bound", async () => {
+    resetFeishuChatListCache();
+    const spawned = [];
+    const fetched = [];
+    const page = await listFeishuCatalogChatPage({
+      strict: true,
+      userToken: {
+        async token() {
+          return "u-dpop";
+        },
+        async bound() {
+          return "dpop";
+        },
+        async refresh() {},
+        async identity() {
+          return { app_id: "cli_1", user_open_id: "ou_1", brand: "feishu" };
+        },
+        async brand() {
+          return "feishu";
+        },
+      },
+      async fetch(url) {
+        fetched.push(String(url));
+        throw new Error("DPoP catalog must not send Bearer");
+      },
+      async spawn(input) {
+        spawned.push(input.command);
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            data: {
+              items: [{ chat_id: "oc_1", name: "测试通知群", chat_mode: "group" }],
+              has_more: false,
+            },
+          }),
+          stderr: "",
+          exit_code: 0,
+        };
+      },
+    });
+    assert.equal(fetched.length, 0);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0][1], "api");
+    assert.ok(spawned[0].includes("/open-apis/im/v1/chats"));
+    assert.deepEqual(page.chats.map((chat) => chat.name), ["测试通知群"]);
+    resetFeishuChatListCache();
+  });
+
   it("reuses the first list page for recent chats and the picker", async () => {
     resetFeishuChatListCache();
     const urls = [];

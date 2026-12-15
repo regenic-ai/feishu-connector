@@ -11,6 +11,7 @@ const {
   LARK_CLI_REFRESH_TIMEOUT_MS,
   larkCliSecretFileName,
   larkCliTokenAccount,
+  larkCliTokenAccountV2,
   parseLarkCliIdentity,
   parseStoredLarkUserToken,
   resetLarkUserTokenCache,
@@ -40,6 +41,11 @@ describe("lark user token", () => {
       brand: "feishu",
     });
     assert.equal(larkCliTokenAccount("cli_1", "ou_1"), "cli_1:ou_1");
+    assert.equal(larkCliTokenAccountV2("cli_1", "ou_1"), "uat:v2:cli_1:ou_1");
+    assert.equal(
+      larkCliSecretFileName(larkCliTokenAccountV2("cli_1", "ou_1")),
+      "uat_v2_cli_1_ou_1.enc",
+    );
   });
 
   it("decrypts the macOS lark-cli secret file", () => {
@@ -73,6 +79,10 @@ describe("lark user token", () => {
       access_token: "u-1",
       expires_at: 1_700_000_000_000,
     });
+    assert.equal(
+      parseStoredLarkUserToken({ accessToken: "u-2", tokenType: "DPoP" })?.token_type,
+      "dpop",
+    );
   });
 
   it("returns a cached access token without spawning lark-cli", async () => {
@@ -147,8 +157,45 @@ describe("lark user token", () => {
         return JSON.stringify({ accessToken: `u-${account}` });
       },
     });
-    assert.equal(await sourceA.token(), "u-cli_1:ou_a");
-    assert.equal(await sourceB.token(), "u-cli_1:ou_b");
+    assert.equal(await sourceA.token(), "u-uat:v2:cli_1:ou_a");
+    assert.equal(await sourceB.token(), "u-uat:v2:cli_1:ou_b");
+  });
+
+  it("reads the v2 user token before the legacy account", async () => {
+    const accounts = [];
+    const source = createLarkUserTokenSource({
+      async readIdentity() {
+        return { app_id: "cli_1", user_open_id: "ou_1" };
+      },
+      async readSecret(_service, account) {
+        accounts.push(account);
+        if (account.startsWith("uat:v2:")) {
+          return JSON.stringify({ accessToken: "u-v2", tokenType: "DPoP" });
+        }
+        return JSON.stringify({ accessToken: "u-old" });
+      },
+    });
+    assert.equal(await source.token(), "u-v2");
+    assert.equal(await source.bound(), "dpop");
+    assert.deepEqual(accounts, ["uat:v2:cli_1:ou_1"]);
+
+    resetLarkUserTokenCache();
+    const legacyAccounts = [];
+    const legacy = createLarkUserTokenSource({
+      async readIdentity() {
+        return { app_id: "cli_1", user_open_id: "ou_1" };
+      },
+      async readSecret(_service, account) {
+        legacyAccounts.push(account);
+        if (account.startsWith("uat:v2:")) {
+          return undefined;
+        }
+        return JSON.stringify({ accessToken: "u-old" });
+      },
+    });
+    assert.equal(await legacy.token(), "u-old");
+    assert.equal(await legacy.bound(), "bearer");
+    assert.deepEqual(legacyAccounts, ["uat:v2:cli_1:ou_1", "cli_1:ou_1"]);
   });
 
   it("lets an interactive caller stop waiting while a shared verify keeps running", async () => {

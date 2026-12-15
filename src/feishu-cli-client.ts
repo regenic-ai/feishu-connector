@@ -158,7 +158,10 @@ export interface LarkCliClientOptions {
   timeout_ms?: number;
   userToken?: FeishuUserTokenSource;
   fetch?: typeof fetch;
-  /** Catalog paths fail closed instead of occupying a CLI slot. */
+  /**
+   * Catalog paths fail closed instead of occupying a CLI slot.
+   * A DPoP-bound user token still goes through lark-cli, which holds the proof key.
+   */
   httpOnly?: boolean;
 }
 
@@ -838,16 +841,7 @@ export class LarkCliClient implements FeishuImClient {
       path: "/open-apis/im/v1/chats",
       params,
     };
-    // User-token HTTP does not take a CLI process slot.
-    const viaHttp = this.options.userToken
-      ? await this.requestViaHttp(request)
-      : undefined;
-    if (viaHttp === undefined && this.options.httpOnly) {
-      throw new FeishuApiError("Feishu user token is unavailable");
-    }
-    const page = parseChatPage(
-      viaHttp !== undefined ? viaHttp : await this.requestViaCli(request),
-    );
+    const page = parseChatPage(await this.request(request));
     const fallback = types.length === 1 ? types[0] : undefined;
     return {
       ...page,
@@ -1376,6 +1370,11 @@ export class LarkCliClient implements FeishuImClient {
     params?: FeishuOpenApiParams;
     data?: Record<string, unknown>;
   }): Promise<unknown> {
+    // DPoP tokens are sender-constrained. Bearer is rejected, and the proof
+    // key stays inside lark-cli.
+    if (await this.tokenUsesDpop()) {
+      return this.requestViaCli(input);
+    }
     const viaHttp = await this.requestViaHttp(input);
     if (viaHttp !== undefined) {
       return viaHttp;
@@ -1386,6 +1385,10 @@ export class LarkCliClient implements FeishuImClient {
     // CLI only when there is no usable user token (or auth refresh failed).
     // Transient HTTP failures must not silently occupy the CLI process pool.
     return this.requestViaCli(input);
+  }
+
+  private async tokenUsesDpop(): Promise<boolean> {
+    return (await this.options.userToken?.bound?.()) === "dpop";
   }
 
   /** User read_users is UAT-capable over HTTP; CLI remains auth/setup fallback. */

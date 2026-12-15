@@ -1,6 +1,6 @@
 {
   "name": "@regenicapi/feishu-connector",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Sync Feishu chats to Regenic and reply from the inbox.",
   "license": "MIT",
   "repository": {
@@ -39,8 +39,8 @@
       "zh": "会使用你授权的飞书聊天和账号信息。"
     },
     "releaseSummaries": {
-      "en": "The package now includes the host modules the driver loads.",
-      "zh": "安装包带上驱动要加载的宿主模块。"
+      "en": "Load chats with the current lark-cli DPoP login.",
+      "zh": "用当前 lark-cli 的 DPoP 登录加载会话。"
     },
     "purpose": "chat",
     "connectionMode": "any",
