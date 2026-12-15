@@ -133,6 +133,51 @@ describe("Feishu receipts", () => {
     assert.equal(fetched[0].init.headers.Authorization, "Bearer u-test");
   });
 
+  it("reads message users through lark-cli when the user token is DPoP-bound", async () => {
+    let refreshed = 0;
+    const spawned = [];
+    const client = new LarkCliClient({
+      command: "lark-cli",
+      userToken: {
+        async token() {
+          return "u-dpop";
+        },
+        async bound() {
+          return "dpop";
+        },
+        async refresh() {
+          refreshed += 1;
+        },
+        async identity() {
+          return { app_id: "cli_1", user_open_id: "ou_1", brand: "feishu" };
+        },
+        async brand() {
+          return "feishu";
+        },
+      },
+      async fetch() {
+        throw new Error("DPoP read_users must not send Bearer");
+      },
+      async spawn(input) {
+        spawned.push(input.command);
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            data: { items: [{ user_id: "ou_dpop", timestamp: "1609484183000" }] },
+          }),
+          stderr: "",
+          exit_code: 0,
+        };
+      },
+    });
+    const users = await client.readMessageUsers("om_1");
+    assert.equal(refreshed, 0);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0][1], "api");
+    assert.ok(spawned[0].includes("/open-apis/im/v1/messages/om_1/read_users"));
+    assert.equal(users.items[0].user_id, "ou_dpop");
+  });
+
   it("falls back to user CLI read_users when the shortcut is missing", async () => {
     const calls = [];
     const client = new LarkCliClient({

@@ -625,20 +625,12 @@ export class LarkCliClient implements FeishuImClient {
     if (input.end_time) {
       params.end_time = input.end_time;
     }
-    const request = {
-      method: "GET" as const,
+    const payload = await this.request({
+      method: "GET",
       path: "/open-apis/im/v1/messages",
       params,
-    };
-    // User-token HTTP does not take a CLI process slot.
-    const viaHttp = this.options.userToken
-      ? await this.requestViaHttp({
-          ...request,
-          ...(input.timeout_ms ? { timeout_ms: input.timeout_ms } : {}),
-        })
-      : undefined;
-    const payload =
-      viaHttp !== undefined ? viaHttp : await this.requestViaCli(request);
+      ...(input.timeout_ms ? { timeout_ms: input.timeout_ms } : {}),
+    });
     return parseHistoryPage(payload);
   }
 
@@ -1297,13 +1289,16 @@ export class LarkCliClient implements FeishuImClient {
     if (!id.startsWith("om_")) {
       return { items: [] };
     }
-    // Hot path: UAT HTTP first. CLI shortcut/api only when no usable token.
-    const viaHttp = await this.requestViaHttp({
-      method: "GET",
+    const readUsers = {
+      method: "GET" as const,
       path: `/open-apis/im/v1/messages/${encodeURIComponent(id)}/read_users`,
       params: { user_id_type: "open_id", page_size: 50 },
       timeout_ms: Math.min(this.timeoutMs, 8_000),
-    });
+    };
+    if (await this.tokenUsesDpop()) {
+      return this.request(readUsers);
+    }
+    const viaHttp = await this.requestViaHttp(readUsers);
     if (viaHttp !== undefined) {
       return viaHttp;
     }
@@ -1313,11 +1308,7 @@ export class LarkCliClient implements FeishuImClient {
       if (!isMissingLarkShortcutError(error)) {
         throw error;
       }
-      return this.requestViaCli({
-        method: "GET",
-        path: `/open-apis/im/v1/messages/${encodeURIComponent(id)}/read_users`,
-        params: { user_id_type: "open_id", page_size: 50 },
-      });
+      return this.request(readUsers);
     }
   }
 
@@ -1364,11 +1355,14 @@ export class LarkCliClient implements FeishuImClient {
     return larkCliUserReady(result.stdout, result.exit_code);
   }
 
+  /** Bearer UAT over HTTP when possible; DPoP and other fallbacks go through lark-cli. */
   private async request(input: {
     method: "GET" | "POST";
     path: string;
     params?: FeishuOpenApiParams;
     data?: Record<string, unknown>;
+    form?: FormData;
+    timeout_ms?: number;
   }): Promise<unknown> {
     // DPoP tokens are sender-constrained. Bearer is rejected, and the proof
     // key stays inside lark-cli.
@@ -1648,6 +1642,7 @@ export class LarkCliClient implements FeishuImClient {
     ids: string[],
   ): Promise<Map<string, string> | undefined> {
     try {
+      // HTTP batch only. DPoP and no-token callers fall back to +search-user.
       const payload = await this.requestViaHttp({
         method: "GET",
         path: "/open-apis/contact/v3/users/batch",
