@@ -135,7 +135,7 @@ describe("Feishu receipts", () => {
 
   it("reads message users through lark-cli when the user token is DPoP-bound", async () => {
     let refreshed = 0;
-    const spawned = [];
+    const calls = [];
     const client = new LarkCliClient({
       command: "lark-cli",
       userToken: {
@@ -159,7 +159,7 @@ describe("Feishu receipts", () => {
         throw new Error("DPoP read_users must not send Bearer");
       },
       async spawn(input) {
-        spawned.push(input.command);
+        calls.push(input);
         return {
           stdout: JSON.stringify({
             ok: true,
@@ -172,10 +172,58 @@ describe("Feishu receipts", () => {
     });
     const users = await client.readMessageUsers("om_1");
     assert.equal(refreshed, 0);
-    assert.equal(spawned.length, 1);
-    assert.equal(spawned[0][1], "api");
-    assert.ok(spawned[0].includes("/open-apis/im/v1/messages/om_1/read_users"));
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].command.join(" "), /\+message-read-users/);
+    assert.equal(calls[0].timeout_ms, 8_000);
     assert.equal(users.items[0].user_id, "ou_dpop");
+  });
+
+  it("caps DPoP read_users api fallback at 8s when the shortcut is missing", async () => {
+    const calls = [];
+    const client = new LarkCliClient({
+      command: "lark-cli",
+      userToken: {
+        async token() {
+          return "u-dpop";
+        },
+        async bound() {
+          return "dpop";
+        },
+        async refresh() {},
+        async identity() {
+          return { app_id: "cli_1", user_open_id: "ou_1", brand: "feishu" };
+        },
+        async brand() {
+          return "feishu";
+        },
+      },
+      async fetch() {
+        throw new Error("DPoP read_users must not send Bearer");
+      },
+      async spawn(input) {
+        calls.push(input);
+        if (String(input.command.join(" ")).includes("+message-read-users")) {
+          return {
+            stdout: "",
+            stderr: "unknown command: +message-read-users",
+            exit_code: 2,
+          };
+        }
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            data: { items: [{ user_id: "ou_api", timestamp: "1609484183000" }] },
+          }),
+          stderr: "",
+          exit_code: 0,
+        };
+      },
+    });
+    const users = await client.readMessageUsers("om_3");
+    assert.equal(calls.length, 2);
+    assert.match(calls[1].command.join(" "), /\/open-apis\/im\/v1\/messages\/om_3\/read_users/);
+    assert.equal(calls[1].timeout_ms, 8_000);
+    assert.equal(users.items[0].user_id, "ou_api");
   });
 
   it("falls back to user CLI read_users when the shortcut is missing", async () => {

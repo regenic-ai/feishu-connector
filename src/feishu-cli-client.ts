@@ -1295,9 +1295,6 @@ export class LarkCliClient implements FeishuImClient {
       params: { user_id_type: "open_id", page_size: 50 },
       timeout_ms: Math.min(this.timeoutMs, 8_000),
     };
-    if (await this.tokenUsesDpop()) {
-      return this.request(readUsers);
-    }
     const viaHttp = await this.requestViaHttp(readUsers);
     if (viaHttp !== undefined) {
       return viaHttp;
@@ -1391,6 +1388,7 @@ export class LarkCliClient implements FeishuImClient {
     path: string;
     params?: FeishuOpenApiParams;
     data?: Record<string, unknown>;
+    timeout_ms?: number;
   }): Promise<unknown> {
     const argv = [
       this.command,
@@ -1411,7 +1409,7 @@ export class LarkCliClient implements FeishuImClient {
     const result = await this.runCli({
       command: argv,
       env: this.options.env,
-      timeout_ms: this.timeoutMs,
+      timeout_ms: input.timeout_ms ?? this.timeoutMs,
     });
     return unwrapLarkCli(result);
   }
