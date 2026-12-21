@@ -2,7 +2,7 @@
   "name": "@regenicapi/feishu-connector",
   "version": "0.1.5",
   "description": "Sync Feishu chats to Regenic and reply from the inbox.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/regenic-ai/feishu-connector.git"
