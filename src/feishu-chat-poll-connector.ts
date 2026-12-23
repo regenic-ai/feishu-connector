@@ -324,7 +324,7 @@ export class FeishuChatPollConnector {
         ...(conversationUpdates ? { conversation_updates: conversationUpdates } : {}),
       };
     }
-    const page = anchor
+    const listed = anchor
       ? await this.walkAnchoredHistory(anchor, 8_000)
       : historyBound
         ? await this.walkAnchoredHistory(historyBound)
@@ -333,6 +333,10 @@ export class FeishuChatPollConnector {
             interactiveTip ? { ...request, timeout_ms: 8_000 } : request,
           )
         : { items: [], has_more: false };
+    const page = {
+      ...listed,
+      items: await this.withThreadReplies(listed.items, interactiveTip ? 8_000 : undefined),
+    };
     // Name lookup can outlive the interactive poll budget and discard the page.
     const names = await this.resolveNames(page.items, {
       network: !interactiveTip && !anchor,
@@ -398,6 +402,39 @@ export class FeishuChatPollConnector {
           }
         : feishuPollHint(nextState),
     };
+  }
+
+  /** Load topic-thread replies that never appear on the chat timeline. */
+  private async withThreadReplies(
+    items: FeishuHistoryItem[],
+    timeoutMs?: number,
+  ): Promise<FeishuHistoryItem[]> {
+    const seen = new Set(items.map((item) => item.message_id).filter(Boolean));
+    const threadIds = [...new Set(
+      items.map((item) => item.thread_id?.trim()).filter((id): id is string => Boolean(id)),
+    )];
+    if (threadIds.length === 0) return items;
+    const extra: FeishuHistoryItem[] = [];
+    for (const threadId of threadIds) {
+      let token: string | undefined;
+      for (let hop = 0; hop < 8; hop += 1) {
+        const page = await this.client.listMessages({
+          chat_id: this.options.chat_id,
+          thread_id: threadId,
+          page_size: this.pageSize,
+          ...(timeoutMs ? { timeout_ms: timeoutMs } : {}),
+          ...(token ? { page_token: token } : {}),
+        });
+        for (const item of page.items) {
+          if (!item.message_id || seen.has(item.message_id)) continue;
+          seen.add(item.message_id);
+          extra.push(item);
+        }
+        if (page.has_more !== true || !page.page_token) break;
+        token = page.page_token;
+      }
+    }
+    return extra.length > 0 ? [...items, ...extra] : items;
   }
 
   /** One scroll: messages strictly before the anchor. The stored walk stays put. */

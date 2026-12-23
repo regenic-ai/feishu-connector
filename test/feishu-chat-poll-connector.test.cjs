@@ -213,6 +213,41 @@ describe("FeishuChatPollConnector", () => {
     assert.equal(result.has_more, true);
   });
 
+  it("loads topic thread replies that are missing from the chat timeline", async () => {
+    const calls = [];
+    const connector = createConnector({
+      async listMessages(input) {
+        calls.push(input);
+        if (input.thread_id === "omt_1") {
+          return {
+            items: [
+              textItem({
+                message_id: "om_reply",
+                create_time: "1723420900000",
+                thread_id: "omt_1",
+                root_id: "om_1",
+                parent_id: "om_1",
+                body: { content: JSON.stringify({ text: "Thread reply" }) },
+              }),
+            ],
+            has_more: false,
+          };
+        }
+        return {
+          items: [textItem({ thread_id: "omt_1" })],
+          has_more: false,
+        };
+      },
+    });
+    const result = await connector.poll(null);
+    assert.equal(calls.some((call) => call.thread_id === "omt_1"), true);
+    assert.deepEqual(
+      result.batch.records.map((record) => record.external_id),
+      ["oc_1:om_1", "oc_1:om_reply"],
+    );
+    assert.equal(result.batch.records[1].type, "thread_reply");
+  });
+
   it("stamps conversation columns on the newest record only", async () => {
     let reads = 0;
     const connector = createConnector({
