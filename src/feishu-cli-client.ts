@@ -77,6 +77,7 @@ export interface FeishuHistoryItem {
   chat_id?: string;
   root_id?: string;
   parent_id?: string;
+  thread_id?: string;
   sender?: {
     id?: string;
     sender_type?: string;
@@ -102,6 +103,8 @@ export interface FeishuListInput {
   end_time?: string;
   sort_type?: FeishuSortType;
   timeout_ms?: number;
+  /** Feishu topic id (`omt_…`). When set, list that thread container. */
+  thread_id?: string;
 }
 
 export type FeishuChatMode = "group" | "p2p";
@@ -606,9 +609,10 @@ export class LarkCliClient implements FeishuImClient {
     input: FeishuListInput,
     withSenderName: boolean,
   ): Promise<FeishuHistoryPage> {
+    const threadId = input.thread_id?.trim();
     const params: Record<string, string | number> = {
-      container_id_type: "chat",
-      container_id: input.chat_id,
+      container_id_type: threadId ? "thread" : "chat",
+      container_id: threadId || input.chat_id,
       sort_type: input.sort_type ?? "ByCreateTimeAsc",
       page_size: input.page_size,
       user_id_type: "open_id",
@@ -2163,6 +2167,7 @@ function parseHistoryItem(value: unknown): FeishuHistoryItem[] {
       chat_id: stringValue(value.chat_id),
       root_id: stringValue(value.root_id),
       parent_id: stringValue(value.parent_id),
+      thread_id: stringValue(value.thread_id),
       sender: isObject(value.sender)
         ? {
             id: stringValue(value.sender.id),

@@ -95,6 +95,8 @@ export interface FeishuCursorState {
   columns?: string;
   /** Observed time of that bag. Reused when a later poll has no new message. */
   column_at?: string;
+  /** Continuation tokens for topic threads that still have unread reply pages. */
+  thread_cursors?: Record<string, string>;
   /** @deprecated Migrated into durable store; never re-encoded into cursors. */
   media_jobs?: FeishuMediaJob[];
 }
@@ -303,7 +305,8 @@ export class FeishuChatPollConnector {
             state,
             { older: options?.older === true },
           );
-    if (!request && !(wantMedia && hasDueMediaJobs(mediaJobs, nowMs))) {
+    const pendingThreads = Boolean(state.thread_cursors && Object.keys(state.thread_cursors).length > 0);
+    if (!request && !(wantMedia && hasDueMediaJobs(mediaJobs, nowMs)) && !pendingThreads) {
       this.persistMediaJobs(mediaJobs);
       const conversationUpdates = await this.refreshConversationColumns(state, []);
       const nextCursor = encodeFeishuCursor(state);
@@ -324,7 +327,7 @@ export class FeishuChatPollConnector {
         ...(conversationUpdates ? { conversation_updates: conversationUpdates } : {}),
       };
     }
-    const page = anchor
+    const listed = anchor
       ? await this.walkAnchoredHistory(anchor, 8_000)
       : historyBound
         ? await this.walkAnchoredHistory(historyBound)
@@ -333,6 +336,15 @@ export class FeishuChatPollConnector {
             interactiveTip ? { ...request, timeout_ms: 8_000 } : request,
           )
         : { items: [], has_more: false };
+    const threaded = await this.withThreadReplies(
+      listed.items,
+      state,
+      interactiveTip ? 8_000 : undefined,
+    );
+    const page = {
+      ...listed,
+      items: threaded.items,
+    };
     // Name lookup can outlive the interactive poll budget and discard the page.
     const names = await this.resolveNames(page.items, {
       network: !interactiveTip && !anchor,
@@ -364,13 +376,16 @@ export class FeishuChatPollConnector {
       !historyBound &&
       sort === "ByCreateTimeDesc" &&
       Boolean(request?.page_token);
-    const nextState = carryColumnCursor(
-      anchor
-        ? feishuCursorAfterAnchor(state, page.has_more)
-        : historyBound
-          ? nextHistoryBoundState(state, page)
-          : retainHistoryBefore(state, nextFeishuCursor(state, page, sort, { continuation })),
-      state,
+    const nextState = withThreadCursors(
+      carryColumnCursor(
+        anchor
+          ? feishuCursorAfterAnchor(state, listed.has_more)
+          : historyBound
+            ? nextHistoryBoundState(state, listed)
+            : retainHistoryBefore(state, nextFeishuCursor(state, listed, sort, { continuation })),
+        state,
+      ),
+      threaded.thread_cursors,
     );
     const nextCursor = encodeFeishuCursor(nextState);
     const batch: IngestBatch = {
@@ -382,21 +397,76 @@ export class FeishuChatPollConnector {
       next_cursor: nextCursor,
       records,
     };
+    const threadsPending = feishuThreadsPending(nextState);
+    const hint = anchor || historyBound
+      ? {
+          live_seeded: state.recent_seeded === true,
+          history_pending: page.has_more,
+        }
+      : feishuPollHint(nextState);
     return {
       batch,
       next_cursor: nextCursor,
-      has_more: anchor || historyBound
+      has_more: threadsPending || (anchor || historyBound
         ? page.has_more
         : Boolean(request) &&
-          feishuHistoryHasMore(state, page, sort, nextState, { continuation }),
+          feishuHistoryHasMore(state, page, sort, nextState, { continuation })),
       media_pending: drained.jobs.length > 0,
       ...(conversationUpdates ? { conversation_updates: conversationUpdates } : {}),
-      poll_hint: anchor || historyBound
-        ? {
-            live_seeded: state.recent_seeded === true,
-            history_pending: page.has_more,
-          }
-        : feishuPollHint(nextState),
+      poll_hint: {
+        ...hint,
+        history_pending: hint.history_pending === true || threadsPending,
+      },
+    };
+  }
+
+  /** Load topic-thread replies that never appear on the chat timeline. */
+  private async withThreadReplies(
+    items: FeishuHistoryItem[],
+    state: FeishuCursorState,
+    timeoutMs?: number,
+  ): Promise<{ items: FeishuHistoryItem[]; thread_cursors?: Record<string, string> }> {
+    const seen = new Set(items.map((item) => item.message_id).filter(Boolean));
+    const threadIds = [...new Set([
+      ...items.map((item) => item.thread_id?.trim()).filter((id): id is string => Boolean(id)),
+      ...Object.keys(state.thread_cursors ?? {}),
+    ])];
+    const thread_cursors: Record<string, string> = { ...(state.thread_cursors ?? {}) };
+    if (threadIds.length === 0) {
+      return { items };
+    }
+    const extra: FeishuHistoryItem[] = [];
+    for (const threadId of threadIds) {
+      let token: string | undefined = thread_cursors[threadId];
+      let unfinished = false;
+      for (let hop = 0; hop < 8; hop += 1) {
+        const page = await this.client.listMessages({
+          chat_id: this.options.chat_id,
+          thread_id: threadId,
+          page_size: this.pageSize,
+          ...(timeoutMs ? { timeout_ms: timeoutMs } : {}),
+          ...(token ? { page_token: token } : {}),
+        });
+        for (const item of page.items) {
+          if (!item.message_id || seen.has(item.message_id)) continue;
+          seen.add(item.message_id);
+          extra.push(item);
+        }
+        if (page.has_more === true && page.page_token) {
+          token = page.page_token;
+          unfinished = true;
+          continue;
+        }
+        unfinished = false;
+        token = undefined;
+        break;
+      }
+      if (unfinished && token) thread_cursors[threadId] = token;
+      else delete thread_cursors[threadId];
+    }
+    return {
+      items: extra.length > 0 ? [...items, ...extra] : items,
+      ...(Object.keys(thread_cursors).length > 0 ? { thread_cursors } : {}),
     };
   }
 
@@ -867,6 +937,7 @@ export function decodeFeishuCursor(cursor: ConnectorCursor | null): FeishuCursor
         history_before: stringValue(parsed.history_before),
         columns: stringValue(parsed.columns),
         column_at: stringValue(parsed.column_at),
+        thread_cursors: decodeThreadCursors(parsed.thread_cursors),
         media_jobs: decodeMediaJobs(parsed.media_jobs),
       };
     }
@@ -886,7 +957,8 @@ export function encodeFeishuCursor(state: FeishuCursorState): string | undefined
     !state.history_token &&
     !state.history_before &&
     !state.columns &&
-    !state.column_at
+    !state.column_at &&
+    !state.thread_cursors
   ) {
     return undefined;
   }
@@ -903,7 +975,31 @@ export function encodeFeishuCursor(state: FeishuCursorState): string | undefined
     ...(state.history_before ? { history_before: state.history_before } : {}),
     ...(state.columns ? { columns: state.columns } : {}),
     ...(state.column_at ? { column_at: state.column_at } : {}),
+    ...(state.thread_cursors ? { thread_cursors: state.thread_cursors } : {}),
   });
+}
+
+function decodeThreadCursors(value: unknown): Record<string, string> | undefined {
+  if (!isObject(value)) return undefined;
+  const cursors: Record<string, string> = {};
+  for (const [threadId, token] of Object.entries(value)) {
+    const id = threadId.trim();
+    const pageToken = stringValue(token);
+    if (id && pageToken) cursors[id] = pageToken;
+  }
+  return Object.keys(cursors).length > 0 ? cursors : undefined;
+}
+
+function withThreadCursors(
+  state: FeishuCursorState,
+  threadCursors: Record<string, string> | undefined,
+): FeishuCursorState {
+  if (!threadCursors || Object.keys(threadCursors).length === 0) {
+    const next = { ...state };
+    delete next.thread_cursors;
+    return next;
+  }
+  return { ...state, thread_cursors: threadCursors };
 }
 
 function carryColumnCursor(
@@ -1241,8 +1337,12 @@ export function nextFeishuCursor(
 export function feishuPollHint(state: FeishuCursorState): SyncPollHint {
   return {
     live_seeded: state.recent_seeded === true,
-    history_pending: Boolean(deferredHistoryToken(state)),
+    history_pending: Boolean(deferredHistoryToken(state)) || feishuThreadsPending(state),
   };
+}
+
+function feishuThreadsPending(state: FeishuCursorState): boolean {
+  return Boolean(state.thread_cursors && Object.keys(state.thread_cursors).length > 0);
 }
 
 export function feishuMediaLocator(kind: "image" | "file", key: string): string {
