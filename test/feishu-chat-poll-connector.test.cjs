@@ -316,6 +316,8 @@ describe("FeishuChatPollConnector", () => {
     assert.equal(first.batch.records.some((record) => record.external_id === "oc_1:om_reply_8"), false);
     const firstCursor = decodeFeishuCursor({ value: first.next_cursor });
     assert.equal(firstCursor.thread_cursors.omt_1, "p8");
+    assert.equal(first.has_more, true);
+    assert.equal(first.poll_hint.history_pending, true);
     const second = await connector.poll({ value: first.next_cursor });
     assert.equal(second.batch.records.some((record) => record.external_id === "oc_1:om_reply_8"), true);
     const secondCursor = decodeFeishuCursor({ value: second.next_cursor });

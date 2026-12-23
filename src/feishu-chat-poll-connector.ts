@@ -397,21 +397,26 @@ export class FeishuChatPollConnector {
       next_cursor: nextCursor,
       records,
     };
+    const threadsPending = feishuThreadsPending(nextState);
+    const hint = anchor || historyBound
+      ? {
+          live_seeded: state.recent_seeded === true,
+          history_pending: page.has_more,
+        }
+      : feishuPollHint(nextState);
     return {
       batch,
       next_cursor: nextCursor,
-      has_more: anchor || historyBound
+      has_more: threadsPending || (anchor || historyBound
         ? page.has_more
         : Boolean(request) &&
-          feishuHistoryHasMore(state, page, sort, nextState, { continuation }),
+          feishuHistoryHasMore(state, page, sort, nextState, { continuation })),
       media_pending: drained.jobs.length > 0,
       ...(conversationUpdates ? { conversation_updates: conversationUpdates } : {}),
-      poll_hint: anchor || historyBound
-        ? {
-            live_seeded: state.recent_seeded === true,
-            history_pending: page.has_more,
-          }
-        : feishuPollHint(nextState),
+      poll_hint: {
+        ...hint,
+        history_pending: hint.history_pending === true || threadsPending,
+      },
     };
   }
 
@@ -1332,8 +1337,12 @@ export function nextFeishuCursor(
 export function feishuPollHint(state: FeishuCursorState): SyncPollHint {
   return {
     live_seeded: state.recent_seeded === true,
-    history_pending: Boolean(deferredHistoryToken(state)),
+    history_pending: Boolean(deferredHistoryToken(state)) || feishuThreadsPending(state),
   };
+}
+
+function feishuThreadsPending(state: FeishuCursorState): boolean {
+  return Boolean(state.thread_cursors && Object.keys(state.thread_cursors).length > 0);
 }
 
 export function feishuMediaLocator(kind: "image" | "file", key: string): string {
