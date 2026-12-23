@@ -246,6 +246,81 @@ describe("FeishuChatPollConnector", () => {
       ["oc_1:om_1", "oc_1:om_reply"],
     );
     assert.equal(result.batch.records[1].type, "thread_reply");
+    const cursor = decodeFeishuCursor({ value: result.next_cursor });
+    assert.equal(cursor.start_time, "1723420800");
+    assert.equal(cursor.head_time, undefined);
+  });
+
+  it("keeps the chat cursor on the chat page when a topic reply is newer", async () => {
+    const connector = createConnector({
+      async listMessages(input) {
+        if (input.thread_id === "omt_1") {
+          return {
+            items: [
+              textItem({
+                message_id: "om_reply",
+                create_time: "1723421800000",
+                thread_id: "omt_1",
+                root_id: "om_1",
+                parent_id: "om_1",
+                body: { content: JSON.stringify({ text: "Later reply" }) },
+              }),
+            ],
+            has_more: false,
+          };
+        }
+        return {
+          items: [textItem({ thread_id: "omt_1", create_time: "1723420800000" })],
+          has_more: false,
+        };
+      },
+    });
+    const result = await connector.poll(null);
+    const cursor = decodeFeishuCursor({ value: result.next_cursor });
+    assert.equal(cursor.start_time, "1723420800");
+    assert.equal(
+      result.batch.records.map((record) => record.external_id).includes("oc_1:om_reply"),
+      true,
+    );
+  });
+
+  it("continues topic reply pagination on the next poll", async () => {
+    const calls = [];
+    const connector = createConnector({
+      async listMessages(input) {
+        calls.push(input);
+        if (input.thread_id === "omt_1") {
+          const hop = input.page_token ? Number(String(input.page_token).slice(1)) : 0;
+          return {
+            items: [
+              textItem({
+                message_id: `om_reply_${hop}`,
+                create_time: String(1723420900000 + hop),
+                thread_id: "omt_1",
+                root_id: "om_1",
+                parent_id: "om_1",
+                body: { content: JSON.stringify({ text: `Reply ${hop}` }) },
+              }),
+            ],
+            has_more: hop < 8,
+            ...(hop < 8 ? { page_token: `p${hop + 1}` } : {}),
+          };
+        }
+        return {
+          items: [textItem({ thread_id: "omt_1" })],
+          has_more: false,
+        };
+      },
+    }, { page_size: 1 });
+    const first = await connector.poll(null);
+    assert.equal(first.batch.records.some((record) => record.external_id === "oc_1:om_reply_8"), false);
+    const firstCursor = decodeFeishuCursor({ value: first.next_cursor });
+    assert.equal(firstCursor.thread_cursors.omt_1, "p8");
+    const second = await connector.poll({ value: first.next_cursor });
+    assert.equal(second.batch.records.some((record) => record.external_id === "oc_1:om_reply_8"), true);
+    const secondCursor = decodeFeishuCursor({ value: second.next_cursor });
+    assert.equal(secondCursor.thread_cursors, undefined);
+    assert.equal(calls.some((call) => call.thread_id === "omt_1" && call.page_token === "p8"), true);
   });
 
   it("stamps conversation columns on the newest record only", async () => {
