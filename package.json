@@ -39,8 +39,8 @@
       "zh": "会使用你授权的飞书聊天和账号信息。"
     },
     "releaseSummaries": {
-      "en": "Uses the connector contract provided by the kernel. The package no longer ships its own copy.",
-      "zh": "改用内核提供的连接器契约，安装包不再自带这份模块。"
+      "en": "Loads topic thread replies that the chat timeline leaves out.",
+      "zh": "补上聊天时间线里没有的话题回复。"
     },
     "purpose": "chat",
     "connectionMode": "any",
