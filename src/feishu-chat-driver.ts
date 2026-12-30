@@ -74,10 +74,14 @@ import {
 import { createFeishuPickedSyncSource, createFeishuRecentSyncSource, createFeishuSyncSource } from "./feishu-sync-source";
 import { clearAllFeishuMediaJobs } from "./feishu-media-job-store";
 
-export const feishuChatDriver: ChannelDriver & { observeConnection: typeof observeFeishuAccount } = {
+export const feishuChatDriver: ChannelDriver & {
+  accountBinding(row: NewConnectorInstallation): string | null;
+  observeConnection: typeof observeFeishuAccount;
+} = {
   observeConnection: (installation) => runInLarkSlot("interactive", () => observeFeishuAccount(installation)),
   connector_type: "feishu-chat",
   source: FEISHU_SOURCE,
+  accountBinding: row => binding(row).ref ?? null,
   connector_protocol: CONNECTOR_PROTOCOL,
 
   onStoreClear() {
