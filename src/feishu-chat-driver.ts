@@ -1,3 +1,4 @@
+import { observeFeishuAccount } from "./account-observation";
 import {
   CONNECTOR_PROTOCOL,
   ChannelDriverError,
@@ -71,7 +72,8 @@ import {
 import { createFeishuPickedSyncSource, createFeishuRecentSyncSource, createFeishuSyncSource } from "./feishu-sync-source";
 import { clearAllFeishuMediaJobs } from "./feishu-media-job-store";
 
-export const feishuChatDriver: ChannelDriver = {
+export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof observeFeishuAccount } = {
+  observeAccountQuota: (installation) => runInLarkSlot("interactive", () => observeFeishuAccount(installation)),
   connector_type: "feishu-chat",
   source: FEISHU_SOURCE,
   connector_protocol: CONNECTOR_PROTOCOL,
