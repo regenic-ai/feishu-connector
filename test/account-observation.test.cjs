@@ -26,7 +26,7 @@ test('registered driver only reads the active probe', async () => {
   } finally { probes.probeLarkCli = original; }
 });
 
-test('declares the current shared identity instead of independent accounts', () => {
+test('declares optional independent identity support', () => {
   const catalog = feishuChatDriver.installCatalog();
-  assert.deepEqual(catalog.identity, { mode: 'shared' });
+  assert.deepEqual(catalog.identity, { mode: 'isolated' });
 });

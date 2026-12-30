@@ -1,3 +1,4 @@
+import { bindingRef } from "./identity";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -157,6 +158,7 @@ export interface FeishuImClient {
 export interface LarkCliClientOptions {
   /** A named CLI profile must never use the default HTTP token source. */
   profile?: string;
+  expectedRef?: string;
   cacheScope?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
@@ -575,7 +577,33 @@ export class LarkCliClient implements FeishuImClient {
     this.spawn = options.spawn ?? spawnLarkProcess;
   }
 
+  // Probe directly inside the existing CLI slot so retries recheck the same user.
+  private async profileStatus() {
+    const profile = this.options.profile;
+    if (!profile) throw new FeishuApiError("Expected a named Lark profile");
+    const result = await this.spawn({
+      command: [this.command, "--profile", profile, "auth", "status", "--json"],
+      env: this.options.env, timeout_ms: budgetMs(Math.min(this.timeoutMs, 5000)),
+    });
+    if (!larkCliUserReady(result.stdout, result.exit_code)) throw new FeishuApiError("Lark profile signed out");
+    const status = JSON.parse(result.stdout);
+    const user = status.identities?.user?.openId;
+    if (status.identity !== "user" || typeof user !== "string" || !user.trim() || typeof status.appId !== "string" || !status.appId.trim()) {
+      throw new FeishuApiError("Cannot verify Lark profile");
+    }
+    const principal = JSON.stringify([status.brand, status.appId, user]);
+    if (this.options.expectedRef && bindingRef(profile, principal) !== this.options.expectedRef) {
+      throw new FeishuApiError("Lark profile identity changed");
+    }
+    return { principal, user };
+  }
+
+  async verifiedIdentity(): Promise<string> {
+    return (await this.profileStatus()).principal;
+  }
+
   async selfUserId(): Promise<string | undefined> {
+    if (this.options.profile) return (await this.profileStatus()).user;
     const id = (await this.options.userToken?.identity())?.user_open_id?.trim();
     return id || undefined;
   }
@@ -590,6 +618,7 @@ export class LarkCliClient implements FeishuImClient {
       withLarkCliSlot(async () => {
         const started = Date.now();
         try {
+          if (this.options.expectedRef) await this.verifiedIdentity();
           return await this.spawn({
             ...input,
             command: this.options.profile

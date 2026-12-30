@@ -7,6 +7,9 @@ export const feishuLocaleTables = defineLocaleTables({
     "catalog.description":
       "Install once. Starts with recently active conversations and your current work. Pick specific chats, or sync every conversation later. Replies go back through lark-cli.",
     "catalog.credentialHint": "lark-cli (user login)",
+    "present.shared": "Shared CLI login",
+    "field.profile": "Lark CLI profile",
+    "field.profile.description": "Use a signed-in profile. Leave blank for shared login. To change accounts, add a connection.",
     "field.syncMode": "Check frequency",
     "field.syncMode.description": "Choose how foreground and background checks are prioritized.",
     "group.advanced": "Advanced settings",
@@ -74,6 +77,9 @@ export const feishuLocaleTables = defineLocaleTables({
     "catalog.description":
       "装一次即可。先同步最近活跃的会话和当前工作。也可以自选，或之后改为全部会话。回复经 lark-cli 发回。",
     "catalog.credentialHint": "lark-cli（用户登录）",
+    "present.shared": "共用默认登录",
+    "field.profile": "飞书 CLI 配置名",
+    "field.profile.description": "填写已登录的配置，留空共用默认登录。更换身份请新增连接。",
     "field.syncMode": "检查频率",
     "field.syncMode.description": "选择前台和后台检查的优先级。",
     "group.advanced": "高级设置",

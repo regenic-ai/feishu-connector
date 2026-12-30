@@ -1,3 +1,4 @@
+import { bindingRef } from "./identity";
 import {
   DEFAULT_CATALOG_OPTIONS_TIMEOUT_MS,
   ChannelDriverError,
@@ -45,7 +46,7 @@ export async function probeLarkCli(options: {
 } = {}): Promise<LarkCliProbe> {
   const now = options.now?.() ?? Date.now();
   const key = JSON.stringify([options.command ?? options.env?.REGENIC_LARK_CLI,
-    options.env?.HOME, options.env?.LARK_CLI_CONFIG_DIR, options.profile]);
+    options.env?.HOME, options.env?.LARKSUITE_CLI_CONFIG_DIR, options.env?.LARK_CLI_CONFIG_DIR, options.profile]);
   if (cache && cache.key === key && cache.spawn === options.spawn && now - cache.at < PROBE_TTL_MS) {
     return cache.probe;
   }
@@ -90,6 +91,7 @@ const CATALOG_TOKEN_REFRESH_MS = 2_000;
 const OPTION_CURSOR_LIMIT = 500;
 
 type CatalogClientOptions = {
+  profile?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: FeishuSpawn;
@@ -140,16 +142,20 @@ export async function listFeishuCatalogChatPage(options: CatalogClientOptions & 
   const limit = clampPageLimit(options.limit);
   const kinds = options.kinds?.length ? options.kinds : undefined;
   const query = options.query?.trim() ?? "";
-  const source = catalogTokenSource(options);
-  if (!(await catalogSignedIn(source))) {
-    if (options.strict) throw catalogAuthError();
-    return { chats: [] };
+  const timeout_ms = Math.min(30_000, Math.max(500, CATALOG_PAGE_BUDGET_MS));
+  let client: LarkCliClient;
+  if (options.profile) {
+    const cli = { profile: options.profile, env: options.env, spawn: options.spawn, command: options.command, timeout_ms };
+    const principal = await new LarkCliClient(cli).verifiedIdentity();
+    client = new LarkCliClient({ ...cli, cacheScope: principal, expectedRef: bindingRef(options.profile, principal) });
+  } else {
+    const source = catalogTokenSource(options);
+    if (!(await catalogSignedIn(source))) {
+      if (options.strict) throw catalogAuthError();
+      return { chats: [] };
+    }
+    client = catalogLarkClient(options, source, timeout_ms);
   }
-  const client = catalogLarkClient(
-    options,
-    source,
-    Math.min(30_000, Math.max(500, CATALOG_PAGE_BUDGET_MS)),
-  );
   try {
     if (query) {
       return await searchCatalogChats(client, {

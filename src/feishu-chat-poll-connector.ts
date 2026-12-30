@@ -103,6 +103,7 @@ export interface FeishuCursorState {
 
 export interface FeishuChatPollConnectorOptions {
   connector_id: string;
+  prefix?: string;
   org_id: string;
   chat_id: string;
   chat_name?: string;
@@ -228,10 +229,14 @@ export class FeishuChatPollConnector {
     state.columns = bag;
     state.column_at = observed_at;
     return [{
-      thread_id: `${FEISHU_SOURCE}:${this.options.chat_id}`,
+      thread_id: `${FEISHU_SOURCE}:${this.scopeId}`,
       attributes,
       observed_at,
     }];
+  }
+
+  private get scopeId(): string {
+    return (this.options.prefix ?? "") + this.options.chat_id;
   }
 
   private async selfUserId(): Promise<string | undefined> {
@@ -496,7 +501,7 @@ export class FeishuChatPollConnector {
             item,
             anchor.anchorMs,
             anchor.externalId,
-            this.options.chat_id,
+            this.scopeId,
           )
         ) {
           kept.push(item);
@@ -716,15 +721,15 @@ export class FeishuChatPollConnector {
         channel: this.source,
         kind: snapshot.sender_kind,
         direction: snapshot.direction,
-        external_id: `${this.options.chat_id}:${snapshot.message_id}`,
+        external_id: `${this.scopeId}:${snapshot.message_id}`,
         occurred_at: snapshot.occurred_at,
-        actor_id: snapshot.actor_id,
+        actor_id: (this.options.prefix ?? "") + snapshot.actor_id,
         actor_label: snapshot.actor_label,
-        scope_id: this.options.chat_id,
+        scope_id: this.scopeId,
         scope_name: this.chatName,
         conversation_kind: feishuConversationKind(this.chatMode),
         type: snapshot.type,
-        parent_external_id: snapshot.parent_external_id,
+        parent_external_id: snapshot.parent_external_id && (this.options.prefix ?? "") + snapshot.parent_external_id,
         text: snapshot.text,
         content: attachments,
       }),
@@ -910,7 +915,7 @@ export class FeishuChatPollConnector {
       ...(anchor ? [anchor] : []),
     ].join("\u0000");
     const hash = createHash("sha256").update(pageIdentity).digest("hex");
-    return `feishu-history:${this.options.chat_id}:${hash}`;
+    return `feishu-history:${this.scopeId}:${hash}`;
   }
 }
 

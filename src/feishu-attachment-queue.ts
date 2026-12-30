@@ -13,10 +13,11 @@ const FEISHU_LOCATOR = /^feishu:(image|file):(.+)$/;
 export function feishuQueuedAttachmentLocators(
   connectorId: string,
   threadIds: readonly string[],
+  prefix = "",
 ): Map<string, ReadonlySet<string>> {
   const chats: { threadId: string; chatId: string }[] = [];
   for (const threadId of threadIds) {
-    const chatId = feishuChatId(threadId);
+    const chatId = feishuChatId(threadId, prefix);
     if (chatId) chats.push({ threadId, chatId });
   }
   const located = queuedFeishuLocators(
@@ -34,10 +35,11 @@ export function feishuQueuedAttachmentLocators(
 export function feishuPullingAttachmentLocators(
   connectorId: string,
   threadIds: readonly string[],
+  prefix = "",
 ): Map<string, ReadonlySet<string>> {
   const chats: { threadId: string; chatId: string }[] = [];
   for (const threadId of threadIds) {
-    const chatId = feishuChatId(threadId);
+    const chatId = feishuChatId(threadId, prefix);
     if (chatId) chats.push({ threadId, chatId });
   }
   const pulling = pullingFeishuLocators(
@@ -56,14 +58,15 @@ export function feishuPullingAttachmentLocators(
 export function retryFeishuAttachment(
   connectorId: string,
   input: AttachmentRetry,
+  prefix = "",
 ): boolean {
-  const chatId = feishuChatId(input.thread_id);
+  const chatId = feishuChatId(input.thread_id, prefix);
   const match = FEISHU_LOCATOR.exec(input.external_locator);
   const key = match?.[2];
-  if (!chatId || !match?.[1] || !key || !input.external_id.startsWith(`${chatId}:`)) {
+  if (!chatId || !match?.[1] || !key || !input.external_id.startsWith(`${prefix}${chatId}:`)) {
     return false;
   }
-  const messageId = input.external_id.slice(chatId.length + 1);
+  const messageId = input.external_id.slice(prefix.length + chatId.length + 1);
   if (!messageId) return false;
   const kind = match[1] === "image" ? "image" : "file";
   const filename = input.filename || undefined;
@@ -75,7 +78,7 @@ export function retryFeishuAttachment(
     media_type: input.media_type,
     attempts: 0,
     occurred_at: input.occurred_at,
-    actor_id: input.actor_id || "user",
+    actor_id: input.actor_id?.startsWith(prefix) ? input.actor_id.slice(prefix.length) : "user",
     sender_kind: "user",
     direction: input.direction === "outbound" ? "outbound" : "inbound",
     text: input.text || undefined,
@@ -87,7 +90,9 @@ export function retryFeishuAttachment(
   return true;
 }
 
-function feishuChatId(threadId: string): string | undefined {
-  const chatId = feishuChatIdFromThreadId(threadId);
+function feishuChatId(threadId: string, prefix: string): string | undefined {
+  const target = feishuChatIdFromThreadId(threadId);
+  if (!target?.startsWith(prefix)) return undefined;
+  const chatId = target.slice(prefix.length);
   return chatId?.startsWith("oc_") ? chatId : undefined;
 }

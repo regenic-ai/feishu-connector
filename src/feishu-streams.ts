@@ -33,14 +33,16 @@ export function createFeishuStreams(
   client: FeishuImClient,
   pageSize?: number,
   now?: () => string,
+  prefix = "",
 ): ConnectorStream[] {
   return chats.map((chat) => ({
     stream_key: feishuStreamKey(chat.chat_id),
-    thread_id: `${FEISHU_SOURCE}:${chat.chat_id}`,
+    thread_id: `${FEISHU_SOURCE}:${prefix}${chat.chat_id}`,
     ...(chat.name?.trim() ? { label: chat.name.trim() } : {}),
     pace: { ...FEISHU_STREAM_PACE },
     connector: new FeishuChatPollConnector(client, {
       connector_id: installation.id,
+      prefix,
       org_id: installation.org_id,
       chat_id: chat.chat_id,
       chat_name: chat.name,

@@ -732,10 +732,11 @@ describe("feishuChatDriver", () => {
 
   it("advertises Feishu setup steps on the Engine catalog", () => {
     const catalog = feishuChatDriver.installCatalog();
-    assert.equal(catalog.fields[0].key, "sync_mode");
-    assert.equal(catalog.fields[0].default, "conversation");
-    assert.equal(catalog.fields[1].key, "selection");
-    assert.equal(catalog.fields[1].default, "recent");
+    assert.equal(catalog.fields[0].key, "profile");
+    assert.equal(catalog.fields[1].key, "sync_mode");
+    assert.equal(catalog.fields[1].default, "conversation");
+    assert.equal(catalog.fields[2].key, "selection");
+    assert.equal(catalog.fields[2].default, "recent");
     const kinds = catalog.fields.find((field) => field.key === "kinds");
     assert.deepEqual(kinds?.visible_when, {
       field: "selection",
