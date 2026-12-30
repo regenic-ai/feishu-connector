@@ -55,19 +55,19 @@ export function feishuReadAt(timestamp: string): string | undefined {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : raw;
 }
 
-export function cachedFeishuReceipt(messageId: string): MessageReceipt | undefined {
-  const hit = receiptCache.get(messageId);
+export function cachedFeishuReceipt(messageId: string, scope = ""): MessageReceipt | undefined {
+  const hit = receiptCache.get(JSON.stringify([scope, messageId]));
   if (!hit || Date.now() - hit.at > RECEIPT_TTL_MS) {
     return undefined;
   }
   return hit.receipt;
 }
 
-export function cacheFeishuReceipt(messageId: string, receipt: MessageReceipt): void {
+export function cacheFeishuReceipt(messageId: string, receipt: MessageReceipt, scope = ""): void {
   if (!messageId.startsWith("om_")) {
     return;
   }
-  receiptCache.set(messageId, { at: Date.now(), receipt });
+  receiptCache.set(JSON.stringify([scope, messageId]), { at: Date.now(), receipt });
 }
 
 export function resetFeishuReceipts(): void {

@@ -34,24 +34,28 @@ export interface LarkCliProbe {
   authenticated: boolean;
 }
 
-let cache: { at: number; probe: LarkCliProbe } | null = null;
+let cache: { key: string; spawn?: FeishuSpawn; at: number; probe: LarkCliProbe } | null = null;
 
 export async function probeLarkCli(options: {
+  profile?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: FeishuSpawn;
   now?: () => number;
 } = {}): Promise<LarkCliProbe> {
   const now = options.now?.() ?? Date.now();
-  if (cache && now - cache.at < PROBE_TTL_MS) {
+  const key = JSON.stringify([options.command ?? options.env?.REGENIC_LARK_CLI,
+    options.env?.HOME, options.env?.LARK_CLI_CONFIG_DIR, options.profile]);
+  if (cache && cache.key === key && cache.spawn === options.spawn && now - cache.at < PROBE_TTL_MS) {
     return cache.probe;
   }
   const probe = await runLarkCliProbe(options);
-  cache = { at: now, probe };
+  cache = { key, spawn: options.spawn, at: now, probe };
   return probe;
 }
 
 export async function probeLarkCliAuth(options: {
+  profile?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: FeishuSpawn;
@@ -183,6 +187,7 @@ export function resetLarkCliProbeCache(): void {
 }
 
 async function runLarkCliProbe(options: {
+  profile?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: FeishuSpawn;
@@ -192,6 +197,7 @@ async function runLarkCliProbe(options: {
       command: options.command ?? options.env?.REGENIC_LARK_CLI,
       env: options.env,
       spawn: options.spawn,
+      profile: options.profile,
       timeout_ms: 2_000,
     });
     const authenticated = await client.authStatus();

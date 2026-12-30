@@ -1,5 +1,9 @@
 import type { ThreadAttention } from "@regenic/connector-contract";
 
+export function attentionKey(org: string, installation: string, chat: string): string {
+  return JSON.stringify([org, installation, chat]);
+}
+
 const lastInbound = new Map<string, { id: string; at: number }>();
 const localRead = new Set<string>();
 const statusCache = new Map<string, { at: number; is_read: boolean }>();
@@ -81,15 +85,15 @@ export function feishuAttentionOf(chatId: string, isRead?: boolean): ThreadAtten
   return undefined;
 }
 
-export function cacheFeishuReadStatus(messageId: string, isRead: boolean): void {
+export function cacheFeishuReadStatus(messageId: string, isRead: boolean, scope = ""): void {
   if (!messageId.startsWith("om_")) {
     return;
   }
-  statusCache.set(messageId, { at: Date.now(), is_read: isRead });
+  statusCache.set(JSON.stringify([scope, messageId]), { at: Date.now(), is_read: isRead });
 }
 
-export function cachedFeishuReadStatus(messageId: string): boolean | undefined {
-  const hit = statusCache.get(messageId);
+export function cachedFeishuReadStatus(messageId: string, scope = ""): boolean | undefined {
+  const hit = statusCache.get(JSON.stringify([scope, messageId]));
   if (!hit || Date.now() - hit.at > STATUS_TTL_MS) {
     return undefined;
   }

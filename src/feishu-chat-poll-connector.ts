@@ -22,7 +22,7 @@ import {
   type FeishuListInput,
   type FeishuSortType,
 } from "./feishu-cli-client";
-import { rememberFeishuInbound } from "./feishu-attention";
+import { attentionKey, rememberFeishuInbound } from "./feishu-attention";
 import {
   loadFeishuMediaJobs,
   markFeishuMediaPulling,
@@ -358,7 +358,10 @@ export class FeishuChatPollConnector {
       if (item.deleted || !item.message_id || isFeishuSelfSender(item.sender?.id, selfId)) {
         continue;
       }
-      rememberFeishuInbound(this.options.chat_id, item.message_id, item.create_time);
+      rememberFeishuInbound(
+        attentionKey(this.options.org_id, this.options.connector_id, this.options.chat_id),
+        item.message_id, item.create_time,
+      );
     }
     const jobs = this.enqueueFromItems(mediaJobs, page.items, names, selfId);
     const drained = wantMedia

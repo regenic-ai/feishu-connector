@@ -14,21 +14,19 @@ test('does not probe a different identity or a disabled installation',async()=>{
   assert.equal((await observeFeishuAccount({...row,status:'disabled'},fail)).authorization,'unknown');
   assert.equal((await observeFeishuAccount({...row,credentials_ref:'keychain:other'},fail)).authorization,'unknown');
   assert.equal(calls,0);
-  assert.equal(typeof feishuChatDriver.observeAccountQuota,'function');
+  assert.equal(typeof feishuChatDriver.observeConnection,'function');
 });
 
-test('the registered driver exposes cached CLI sign-in without a real CLI',async()=>{
-  const {probeLarkCli,resetLarkCliProbeCache} = require('../dist/probe');
-  resetLarkCliProbeCache();
+test('registered driver only reads the active probe', async () => {
+  const probes = require('../dist/probe');
+  const original = probes.probeLarkCli;
+  probes.probeLarkCli = async () => ({ installed: true, authenticated: true });
   try {
-    await probeLarkCli({spawn:async()=>({stdout:JSON.stringify({ok:true,identity:'user'}),stderr:'',exit_code:0})});
-    assert.deepEqual(await feishuChatDriver.observeAccountQuota(row),{authorization:'authenticated',quotas:[]});
-  } finally { resetLarkCliProbeCache(); }
+    assert.deepEqual(await feishuChatDriver.observeConnection(row), { authorization: 'authenticated', quotas: [] });
+  } finally { probes.probeLarkCli = original; }
 });
-
 
 test('declares the current shared identity instead of independent accounts', () => {
   const catalog = feishuChatDriver.installCatalog();
-  assert.equal(catalog.account_support, 'single');
-  assert.equal(catalog.identity_scope, 'shared_cli');
+  assert.deepEqual(catalog.identity, { mode: 'shared' });
 });

@@ -15,6 +15,7 @@ const {
   feishuPlainMentionNames,
   feishuConversationAttributes,
   feishuConversationKind,
+  attentionKey,
   lastFeishuInbound,
   nextFeishuCursor,
   planFeishuHistoryRequest,
@@ -482,7 +483,7 @@ describe("FeishuChatPollConnector", () => {
         .direction,
     );
     assert.deepEqual(directions, ["inbound", "outbound", "inbound"]);
-    assert.equal(lastFeishuInbound("oc_1"), "om_old");
+    assert.equal(lastFeishuInbound(attentionKey("local-owner", "feishu-chat", "oc_1")), "om_old");
   });
 
   it("keeps a start_time cursor after the history page is caught up", async () => {

@@ -49,6 +49,7 @@ export {
   feishuStreamKey,
 } from "./feishu-streams";
 import {
+  attentionKey,
   cacheFeishuReadStatus,
   cachedFeishuReadStatus,
   feishuAttentionOf,
@@ -72,8 +73,8 @@ import {
 import { createFeishuPickedSyncSource, createFeishuRecentSyncSource, createFeishuSyncSource } from "./feishu-sync-source";
 import { clearAllFeishuMediaJobs } from "./feishu-media-job-store";
 
-export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof observeFeishuAccount } = {
-  observeAccountQuota: (installation) => runInLarkSlot("interactive", () => observeFeishuAccount(installation)),
+export const feishuChatDriver: ChannelDriver & { observeConnection: typeof observeFeishuAccount } = {
+  observeConnection: (installation) => runInLarkSlot("interactive", () => observeFeishuAccount(installation)),
   connector_type: "feishu-chat",
   source: FEISHU_SOURCE,
   connector_protocol: CONNECTOR_PROTOCOL,
@@ -164,8 +165,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
 
   installCatalog() {
     return {
-      account_support: "single" as const,
-      identity_scope: "shared_cli" as const,
+      identity: { mode: "shared" as const },
       form_version: 2 as const,
       title: "catalog.title",
       channel_label: "catalog.channelLabel",
@@ -355,7 +355,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     if (chats.length === 0) {
       return;
     }
-    await mountFeishuChats(host, installation, chats, env, larkClient(env), false);
+    await mountFeishuChats(host, installation, chats, env, larkClient(env, installation), false);
   },
 
   writeBackLabels(label) {
@@ -363,7 +363,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
   },
 
   async resolveStreams(installation, host, env, options?: ResolveStreamsOptions) {
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     const mounted = feishuChatsFromStreams(
       host.get("connectors").listStreams(installation.id),
     );
@@ -395,7 +395,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
         })),
       );
     }
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     const kinds = feishuKinds(config);
     if (selection === "recent") {
       return createFeishuRecentSyncSource(client, kinds);
@@ -404,7 +404,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
   },
 
   async resolveThreadStream(installation, thread, host, env) {
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     const mounted = feishuChatFromStreams(
       host.get("connectors").listStreams(installation.id),
       thread.target,
@@ -475,7 +475,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     if (missing.length === 0) {
       return labels;
     }
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     if (typeof client.getChat !== "function") {
       return labels;
     }
@@ -506,16 +506,17 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     }
     const chats = threads.filter((thread) => thread.source === FEISHU_SOURCE);
     const missing: string[] = [];
+    const scope = JSON.stringify([installation.org_id, installation.id]);
     const statuses = new Map<string, boolean>();
     for (const thread of chats) {
       const messageId = resolveFeishuInbound(
-        thread.target,
+        attentionKey(installation.org_id, installation.id, thread.target),
         thread.latest_inbound?.external_id,
       );
       if (!messageId) {
         continue;
       }
-      const cached = cachedFeishuReadStatus(messageId);
+      const cached = cachedFeishuReadStatus(messageId, scope);
       if (cached !== undefined) {
         statuses.set(messageId, cached);
       } else {
@@ -524,9 +525,9 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     }
     if (missing.length > 0) {
       try {
-        const live = await larkClient(env).readMessageStatus(missing);
+        const live = await larkClient(env, installation).readMessageStatus(missing);
         for (const [id, isRead] of live) {
-          cacheFeishuReadStatus(id, isRead);
+          cacheFeishuReadStatus(id, isRead, scope);
           statuses.set(id, isRead);
         }
       } catch {
@@ -535,11 +536,11 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     }
     for (const thread of chats) {
       const messageId = resolveFeishuInbound(
-        thread.target,
+        attentionKey(installation.org_id, installation.id, thread.target),
         thread.latest_inbound?.external_id,
       );
       const overlay = feishuAttentionOf(
-        thread.target,
+        attentionKey(installation.org_id, installation.id, thread.target),
         messageId ? statuses.get(messageId) : undefined,
       );
       if (overlay) {
@@ -549,18 +550,19 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     return attention;
   },
 
-  async ackAttention(_installation, thread) {
+  async ackAttention(installation, thread) {
     if (thread.source === FEISHU_SOURCE) {
-      markFeishuChatRead(thread.target);
+      markFeishuChatRead(attentionKey(installation.org_id, installation.id, thread.target));
     }
   },
 
   async readReceipts(installation, threads, _host, env) {
+    const scope = JSON.stringify([installation.org_id, installation.id]);
     const receipts = new Map();
     if (!this.capabilities(installation).receipts) {
       return receipts;
     }
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     if (!client.readMessageUsers) {
       return receipts;
     }
@@ -581,7 +583,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
     ].slice(0, 8);
     const live = await Promise.all(
       unique.map(async (item) => {
-        const cached = cachedFeishuReceipt(item.messageId);
+        const cached = cachedFeishuReceipt(item.messageId, scope);
         if (cached) {
           return { messageId: item.messageId, receipt: cached };
         }
@@ -589,7 +591,7 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
           const receipt = receiptFromReadUsers(
             await client.readMessageUsers(item.messageId),
           );
-          cacheFeishuReceipt(item.messageId, receipt);
+          cacheFeishuReceipt(item.messageId, receipt, scope);
           return { messageId: item.messageId, receipt };
         } catch {
           return { messageId: item.messageId, receipt: undefined };
@@ -1107,8 +1109,9 @@ function feishuChatName(
   return names[index];
 }
 
-function larkClient(env: NodeJS.ProcessEnv): LarkCliClient {
+function larkClient(env: NodeJS.ProcessEnv, installation: ConnectorInstallation): LarkCliClient {
   return new LarkCliClient({
+    cacheScope: JSON.stringify([installation.org_id, installation.id, installation.updated_at]),
     command: env.REGENIC_LARK_CLI,
     env,
     userToken: createLarkUserTokenSource({
