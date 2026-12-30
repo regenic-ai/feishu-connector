@@ -25,3 +25,10 @@ test('the registered driver exposes cached CLI sign-in without a real CLI',async
     assert.deepEqual(await feishuChatDriver.observeAccountQuota(row),{authorization:'authenticated',quotas:[]});
   } finally { resetLarkCliProbeCache(); }
 });
+
+
+test('declares the current shared identity instead of independent accounts', () => {
+  const catalog = feishuChatDriver.installCatalog();
+  assert.equal(catalog.account_support, 'single');
+  assert.equal(catalog.identity_scope, 'shared_cli');
+});

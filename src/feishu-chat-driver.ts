@@ -164,6 +164,8 @@ export const feishuChatDriver: ChannelDriver & { observeAccountQuota: typeof obs
 
   installCatalog() {
     return {
+      account_support: "single" as const,
+      identity_scope: "shared_cli" as const,
       form_version: 2 as const,
       title: "catalog.title",
       channel_label: "catalog.channelLabel",
