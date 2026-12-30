@@ -16,3 +16,12 @@ test('does not probe a different identity or a disabled installation',async()=>{
   assert.equal(calls,0);
   assert.equal(typeof feishuChatDriver.observeAccountQuota,'function');
 });
+
+test('the registered driver exposes cached CLI sign-in without a real CLI',async()=>{
+  const {probeLarkCli,resetLarkCliProbeCache} = require('../dist/probe');
+  resetLarkCliProbeCache();
+  try {
+    await probeLarkCli({spawn:async()=>({stdout:JSON.stringify({ok:true,identity:'user'}),stderr:'',exit_code:0})});
+    assert.deepEqual(await feishuChatDriver.observeAccountQuota(row),{authorization:'authenticated',quotas:[]});
+  } finally { resetLarkCliProbeCache(); }
+});
