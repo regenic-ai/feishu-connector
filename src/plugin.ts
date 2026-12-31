@@ -15,6 +15,7 @@ import { createFeishuStreams, feishuStreamKey } from "./feishu-streams";
 
 export interface FeishuChatPluginConfig {
   installation_id: string;
+  prefix?: string;
   org_id: string;
   chat_id?: string;
   chat_name?: string;
@@ -60,10 +61,11 @@ export const feishuChatPlugin = definePlugin<FeishuChatPluginConfig>({
       client,
       config.page_size,
       config.now,
+      config.prefix,
     );
     ctx.effect(() => {
       const disposers = streams.flatMap((stream) => {
-        const chatId = stream.thread_id?.slice("feishu:".length) ?? "";
+        const chatId = stream.stream_key.slice("chat:".length);
         const connector = ctx.get("connectors").register(
           config.installation_id,
           stream.connector,
@@ -78,6 +80,7 @@ export const feishuChatPlugin = definePlugin<FeishuChatPluginConfig>({
           config.installation_id,
           new FeishuChatEgress(client, {
             installation_id: config.installation_id,
+            scope_id: (config.prefix ?? "") + chatId,
             chat_id: chatId,
           }),
           feishuStreamKey(chatId),

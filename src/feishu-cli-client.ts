@@ -1,3 +1,4 @@
+import { bindingRef } from "./identity";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -155,6 +156,10 @@ export interface FeishuImClient {
 }
 
 export interface LarkCliClientOptions {
+  /** A named CLI profile must never use the default HTTP token source. */
+  profile?: string;
+  expectedRef?: string;
+  cacheScope?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
   spawn?: FeishuSpawn;
@@ -555,7 +560,13 @@ export class LarkCliClient implements FeishuImClient {
   private readonly timeoutMs: number;
   private readonly spawn: FeishuSpawn;
 
-  constructor(private readonly options: LarkCliClientOptions = {}) {
+  private readonly options: LarkCliClientOptions;
+
+  constructor(options: LarkCliClientOptions = {}) {
+    if (options.profile !== undefined && (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(options.profile) || options.userToken)) {
+      throw new FeishuApiError("Expected a named CLI profile without a default token source");
+    }
+    this.options = { ...options };
     this.command = resolveLarkCommand(
       options.command ?? options.env?.REGENIC_LARK_CLI ?? process.env.REGENIC_LARK_CLI,
     );
@@ -566,7 +577,33 @@ export class LarkCliClient implements FeishuImClient {
     this.spawn = options.spawn ?? spawnLarkProcess;
   }
 
+  // Probe directly inside the existing CLI slot so retries recheck the same user.
+  private async profileStatus() {
+    const profile = this.options.profile;
+    if (!profile) throw new FeishuApiError("Expected a named Lark profile");
+    const result = await this.spawn({
+      command: [this.command, "--profile", profile, "auth", "status", "--json"],
+      env: this.options.env, timeout_ms: budgetMs(Math.min(this.timeoutMs, 5000)),
+    });
+    if (!larkCliUserReady(result.stdout, result.exit_code)) throw new FeishuApiError("Lark profile signed out");
+    const status = JSON.parse(result.stdout);
+    const user = status.identities?.user?.openId;
+    if (status.identity !== "user" || typeof user !== "string" || !user.trim() || typeof status.appId !== "string" || !status.appId.trim()) {
+      throw new FeishuApiError("Cannot verify Lark profile");
+    }
+    const principal = JSON.stringify([status.brand, status.appId, user]);
+    if (this.options.expectedRef && bindingRef(profile, principal) !== this.options.expectedRef) {
+      throw new FeishuApiError("Lark profile identity changed");
+    }
+    return { principal, user };
+  }
+
+  async verifiedIdentity(): Promise<string> {
+    return (await this.profileStatus()).principal;
+  }
+
   async selfUserId(): Promise<string | undefined> {
+    if (this.options.profile) return (await this.profileStatus()).user;
     const id = (await this.options.userToken?.identity())?.user_open_id?.trim();
     return id || undefined;
   }
@@ -581,8 +618,12 @@ export class LarkCliClient implements FeishuImClient {
       withLarkCliSlot(async () => {
         const started = Date.now();
         try {
+          if (this.options.expectedRef) await this.verifiedIdentity();
           return await this.spawn({
             ...input,
+            command: this.options.profile
+              ? [input.command[0], "--profile", this.options.profile, ...input.command.slice(1)]
+              : input.command,
             timeout_ms: budgetMs(input.timeout_ms),
           });
         } finally {
@@ -807,8 +848,9 @@ export class LarkCliClient implements FeishuImClient {
   }
 
   private async cacheIdentity(): Promise<string> {
-    const identity = await this.options.userToken?.identity();
-    return identity ? `${identity.app_id}:${identity.user_open_id}` : "";
+    const identity = await this.options.userToken?.identity?.();
+    return JSON.stringify([this.options.cacheScope, this.options.profile,
+      identity?.brand, identity?.app_id, identity?.user_open_id]);
   }
 
   /**
@@ -854,7 +896,8 @@ export class LarkCliClient implements FeishuImClient {
       return null;
     }
     const maxAge = chatInfoMaxAge(options?.maxAgeMs);
-    const cached = chatInfoCache.get(id);
+    const key = JSON.stringify([await this.cacheIdentity(), id]);
+    const cached = chatInfoCache.get(key);
     const now = Date.now();
     if (cached && now - cached.at < maxAge) {
       return cached.chat ? { ...cached.chat } : null;
@@ -869,10 +912,10 @@ export class LarkCliClient implements FeishuImClient {
       if (chat && !chat.name && chat.p2p_target_id) {
         await this.fillP2pNames([chat]);
       }
-      chatInfoCache.set(id, { chat, at: now });
+      chatInfoCache.set(key, { chat, at: now });
       return chat ? { ...chat } : null;
     } catch {
-      chatInfoCache.set(id, { chat: null, at: now });
+      chatInfoCache.set(key, { chat: null, at: now });
       return null;
     }
   }
@@ -894,7 +937,7 @@ export class LarkCliClient implements FeishuImClient {
     types?: FeishuChatMode[],
     options?: { deadline?: number },
   ): Promise<FeishuChat[]> {
-    const key = chatListCacheKey(maxPages, types);
+    const key = JSON.stringify([await this.cacheIdentity(), chatListCacheKey(maxPages, types)]);
     if (options?.deadline) {
       const cached = freshChatList(key, CHAT_LIST_TTL_MS);
       if (cached) {
@@ -926,7 +969,10 @@ export class LarkCliClient implements FeishuImClient {
    * further pages. A page cap is a sync cache, not an answer that the name is absent.
    */
   peekCachedChats(maxPages: number, types?: FeishuChatMode[]): FeishuChat[] | undefined {
-    const cached = chatListCache.get(chatListCacheKey(maxPages, types));
+    // A synchronous peek cannot establish a token-backed principal.
+    if (this.options.userToken) return undefined;
+    const scope = JSON.stringify([this.options.cacheScope, this.options.profile, null, null, null]);
+    const cached = chatListCache.get(JSON.stringify([scope, chatListCacheKey(maxPages, types)]));
     if (!cached?.exhaustive || Date.now() - cached.at >= CHAT_LIST_TTL_MS) {
       return undefined;
     }
@@ -1072,25 +1118,26 @@ export class LarkCliClient implements FeishuImClient {
       return { items: [], complete: true };
     }
     const now = Date.now();
-    const cached = chatMemberCache.get(id);
+    const key = JSON.stringify([await this.cacheIdentity(), id]);
+    const cached = chatMemberCache.get(key);
     if (cached && now - cached.at < CHAT_MEMBER_TTL_MS) {
       return cached.list;
     }
-    const inflight = chatMemberInflight.get(id);
+    const inflight = chatMemberInflight.get(key);
     if (inflight) {
       return inflight;
     }
     const job = this.fetchChatMembers(id)
       .then((list) => {
-        chatMemberCache.set(id, { list, at: Date.now() });
+        chatMemberCache.set(key, { list, at: Date.now() });
         return list;
       })
       .finally(() => {
-        if (chatMemberInflight.get(id) === job) {
-          chatMemberInflight.delete(id);
+        if (chatMemberInflight.get(key) === job) {
+          chatMemberInflight.delete(key);
         }
       });
-    chatMemberInflight.set(id, job);
+    chatMemberInflight.set(key, job);
     return job;
   }
 
@@ -1268,9 +1315,10 @@ export class LarkCliClient implements FeishuImClient {
     ];
     const names = new Map<string, string>();
     const missing: string[] = [];
+    const scope = await this.cacheIdentity();
     const now = Date.now();
     for (const id of unique) {
-      const cached = userNameCache.get(id);
+      const cached = userNameCache.get(JSON.stringify([scope, id]));
       if (cached && now - cached.at < USER_NAME_TTL_MS) {
         names.set(id, cached.name);
       } else {
@@ -1281,7 +1329,7 @@ export class LarkCliClient implements FeishuImClient {
       const batch = missing.slice(index, index + 50);
       const lookedUp = await this.lookupUserNamesCached(batch);
       for (const [id, name] of lookedUp) {
-        userNameCache.set(id, { name, at: now });
+        userNameCache.set(JSON.stringify([scope, id]), { name, at: now });
         names.set(id, name);
       }
     }
@@ -1318,7 +1366,7 @@ export class LarkCliClient implements FeishuImClient {
     if (ids.length === 0) {
       return new Map();
     }
-    const key = ids.slice().sort().join(",");
+    const key = JSON.stringify([await this.cacheIdentity(), ids.slice().sort()]);
     const existing = readStatusInflight.get(key);
     if (existing) {
       return existing;
@@ -1611,7 +1659,7 @@ export class LarkCliClient implements FeishuImClient {
   }
 
   private async lookupUserNamesCached(ids: string[]): Promise<Map<string, string>> {
-    const key = ids.slice().sort().join(",");
+    const key = JSON.stringify([await this.cacheIdentity(), ids.slice().sort()]);
     const existing = userNameInflight.get(key);
     if (existing) {
       return existing;

@@ -1,3 +1,5 @@
+import { binding, bindingRef, nativeTarget, ownMembers, profileName, scopedDirectory } from "./identity";
+import { observeFeishuAccount } from "./account-observation";
 import {
   CONNECTOR_PROTOCOL,
   ChannelDriverError,
@@ -48,6 +50,7 @@ export {
   feishuStreamKey,
 } from "./feishu-streams";
 import {
+  attentionKey,
   cacheFeishuReadStatus,
   cachedFeishuReadStatus,
   feishuAttentionOf,
@@ -71,9 +74,14 @@ import {
 import { createFeishuPickedSyncSource, createFeishuRecentSyncSource, createFeishuSyncSource } from "./feishu-sync-source";
 import { clearAllFeishuMediaJobs } from "./feishu-media-job-store";
 
-export const feishuChatDriver: ChannelDriver = {
+export const feishuChatDriver: ChannelDriver & {
+  accountBinding(row: NewConnectorInstallation): string | null;
+  observeConnection: typeof observeFeishuAccount;
+} = {
+  observeConnection: (installation) => runInLarkSlot("interactive", () => observeFeishuAccount(installation)),
   connector_type: "feishu-chat",
   source: FEISHU_SOURCE,
+  accountBinding: row => binding(row).ref ?? null,
   connector_protocol: CONNECTOR_PROTOCOL,
 
   onStoreClear() {
@@ -81,19 +89,20 @@ export const feishuChatDriver: ChannelDriver = {
   },
 
   queuedAttachmentLocators(installation, threadIds) {
-    return feishuQueuedAttachmentLocators(installation.id, threadIds);
+    return feishuQueuedAttachmentLocators(installation.id, threadIds, binding(installation).prefix);
   },
 
   pullingAttachmentLocators(installation, threadIds) {
-    return feishuPullingAttachmentLocators(installation.id, threadIds);
+    return feishuPullingAttachmentLocators(installation.id, threadIds, binding(installation).prefix);
   },
 
   retryAttachment(installation, input) {
-    return retryFeishuAttachment(installation.id, input);
+    return retryFeishuAttachment(installation.id, input, binding(installation).prefix);
   },
 
-  install(input): NewConnectorInstallation {
-    return {
+  install(input): NewConnectorInstallation | Promise<NewConnectorInstallation> {
+    const profile = profileName(input.config.profile);
+    const draft: NewConnectorInstallation = {
       id: input.id,
       org_id: input.org_id,
       connector_type: "feishu-chat",
@@ -102,16 +111,22 @@ export const feishuChatDriver: ChannelDriver = {
       credentials_ref: keychainCredentialsRef("lark-cli"),
       created_at: input.now,
     };
+    if (!profile) return draft;
+    return new LarkCliClient({ profile, env: process.env }).verifiedIdentity().then(principal => ({
+      ...draft, config: { ...draft.config, profile }, credentials_ref: bindingRef(profile, principal),
+    }));
   },
 
   matchesThread(installation, thread) {
     if (thread.source !== FEISHU_SOURCE || installation.status !== "enabled") {
       return false;
     }
+    const target = nativeTarget(installation, thread.target);
+    if (!target) return false;
     if (feishuSelection(installation.config) !== "pick") {
       return true;
     }
-    return feishuPickedChatIds(installation.config).includes(thread.target);
+    return feishuPickedChatIds(installation.config).includes(target);
   },
 
   locales() {
@@ -162,12 +177,20 @@ export const feishuChatDriver: ChannelDriver = {
 
   installCatalog() {
     return {
+      identity: { mode: "isolated" as const },
       form_version: 2 as const,
       title: "catalog.title",
       channel_label: "catalog.channelLabel",
       description: "catalog.description",
       credential_hint: "catalog.credentialHint",
       fields: [
+        {
+          key: "profile",
+          label: "field.profile",
+          description: "field.profile.description",
+          required: false,
+          type: "string" as const,
+        },
         {
           key: "sync_mode",
           type: "string" as const,
@@ -219,7 +242,7 @@ export const feishuChatDriver: ChannelDriver = {
           type: "string_array" as const,
           widget: "multi_select" as const,
           dynamic_options: true,
-          options_depends_on: ["kinds"],
+          options_depends_on: ["kinds", "profile"],
           required: true,
           multiple: true,
           placeholder: "field.chatIds.placeholder",
@@ -231,6 +254,7 @@ export const feishuChatDriver: ChannelDriver = {
       prerequisites: [
         {
           kind: "local_service" as const,
+          visible_when: { field: "profile", value: "" },
           key: "lark-cli",
           label: "prereq.larkCli",
           required: true,
@@ -267,28 +291,30 @@ export const feishuChatDriver: ChannelDriver = {
 
   presentInstall(installation) {
     const config = installation.config;
+    const detail = typeof config.profile === "string" && config.profile
+      ? { literal: config.profile } : { key: "present.shared" };
     const selection = feishuSelection(config);
     const chatIds = feishuPickedChatIds(config);
     const chatName = configString(config, "chat_name");
     const chatId = configString(config, "chat_id");
     if (selection === "recent") {
-      return { label: feishuRecentLabel(config), detail: { literal: "cli" } };
+      return { label: feishuRecentLabel(config), detail };
     }
     if (selection === "all" || (!selection && chatIds.length === 0 && !chatId)) {
-      return { label: feishuAllLabel(config), detail: { literal: "cli" } };
+      return { label: feishuAllLabel(config), detail };
     }
     const names = configStringList(config, "chat_names");
     if (chatIds.length > 1) {
       return {
         label: { key: "present.pickedCount", params: { count: chatIds.length } },
-        detail: { literal: "cli" },
+        detail,
       };
     }
     return {
       label: {
         literal: names[0] ?? chatName ?? chatIds[0] ?? chatId ?? installation.id,
       },
-      detail: { literal: "cli" },
+      detail,
     };
   },
 
@@ -296,7 +322,7 @@ export const feishuChatDriver: ChannelDriver = {
     if (!this.matchesThread(installation, thread)) {
       return false;
     }
-    return feishuSelection(installation.config) === "pick";
+    return Boolean(binding(installation).prefix) || feishuSelection(installation.config) === "pick";
   },
 
   capabilities(installation) {
@@ -335,7 +361,7 @@ export const feishuChatDriver: ChannelDriver = {
 
   async mountCatalogStreams(installation, host, env, members) {
     const chats: FeishuChat[] = [];
-    for (const member of members) {
+    for (const member of ownMembers(installation, members)) {
       const chatId =
         feishuChatIdFromStreamKey(member.stream_key) ??
         (member.thread_id ? feishuChatIdFromThreadId(member.thread_id) : undefined);
@@ -351,7 +377,7 @@ export const feishuChatDriver: ChannelDriver = {
     if (chats.length === 0) {
       return;
     }
-    await mountFeishuChats(host, installation, chats, env, larkClient(env), false);
+    await mountFeishuChats(host, installation, chats, env, larkClient(env, installation), false);
   },
 
   writeBackLabels(label) {
@@ -359,7 +385,7 @@ export const feishuChatDriver: ChannelDriver = {
   },
 
   async resolveStreams(installation, host, env, options?: ResolveStreamsOptions) {
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     const mounted = feishuChatsFromStreams(
       host.get("connectors").listStreams(installation.id),
     );
@@ -371,7 +397,7 @@ export const feishuChatDriver: ChannelDriver = {
           installation,
           mounted,
         ),
-        feishuChatsFromCatalog(options?.catalog ?? []),
+        feishuChatsFromCatalog(ownMembers(installation, options?.catalog ?? [])),
       ),
       discover: feishuStreamDiscover(selection, options?.discover === true),
     });
@@ -384,35 +410,39 @@ export const feishuChatDriver: ChannelDriver = {
     if (selection === "pick") {
       const ids = feishuPickedChatIds(config);
       const names = pickedChatNames(config, ids);
-      return createFeishuPickedSyncSource(
+      return scopedDirectory(installation, createFeishuPickedSyncSource(
         ids.map((chat_id, index) => ({
           chat_id,
           name: names[index],
         })),
-      );
+      ));
     }
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     const kinds = feishuKinds(config);
     if (selection === "recent") {
-      return createFeishuRecentSyncSource(client, kinds);
+      return scopedDirectory(installation, createFeishuRecentSyncSource(client, kinds));
     }
-    return createFeishuSyncSource(client, kinds);
+    return scopedDirectory(installation, createFeishuSyncSource(client, kinds));
   },
 
   async resolveThreadStream(installation, thread, host, env) {
-    const client = larkClient(env);
+    const target = nativeTarget(installation, thread.target);
+    if (!target || !this.matchesThread(installation, thread)) {
+      throw new ChannelDriverError("unsupported_channel", "Thread outside this connection");
+    }
+    const client = larkClient(env, installation);
     const mounted = feishuChatFromStreams(
       host.get("connectors").listStreams(installation.id),
-      thread.target,
+      target,
     );
     const streams = await mountFeishuChats(
       host,
       installation,
       [
         {
-          chat_id: thread.target,
+          chat_id: target,
           name:
-            feishuChatName(installation.config, thread.target) ?? mounted?.name,
+            feishuChatName(installation.config, target) ?? mounted?.name,
           chat_mode: mounted?.chat_mode,
         },
       ],
@@ -424,7 +454,7 @@ export const feishuChatDriver: ChannelDriver = {
       requireConnectorStream(
         host.get("connectors"),
         installation.id,
-        feishuStreamKey(thread.target),
+        feishuStreamKey(target),
       )
     );
   },
@@ -433,7 +463,7 @@ export const feishuChatDriver: ChannelDriver = {
     await this.resolveThreadStream(installation, thread, host, env);
     const egress = host.get("egress").get(
       installation.id,
-      feishuStreamKey(thread.target),
+      feishuStreamKey(nativeTarget(installation, thread.target)!),
     );
     if (!egress) {
       throw new ChannelDriverError("send_failed", "Feishu egress adapter failed to mount");
@@ -450,7 +480,7 @@ export const feishuChatDriver: ChannelDriver = {
   },
 
   async resolveConversationLabels(installation, threads, env) {
-    const wanted = threads.filter((thread) => thread.source === FEISHU_SOURCE);
+    const wanted = threads.filter((thread) => this.matchesThread(installation, thread));
     const labels = new Map<string, string>();
     if (wanted.length === 0) {
       return labels;
@@ -461,7 +491,7 @@ export const feishuChatDriver: ChannelDriver = {
       for (let index = 0; index < picked.length; index += 1) {
         const name = names[index]?.replace(/\s+/g, " ").trim();
         if (name) {
-          labels.set(`${FEISHU_SOURCE}:${picked[index]}`, name);
+          labels.set(`${FEISHU_SOURCE}:${binding(installation).prefix}${picked[index]}`, name);
         }
       }
     }
@@ -471,7 +501,7 @@ export const feishuChatDriver: ChannelDriver = {
     if (missing.length === 0) {
       return labels;
     }
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     if (typeof client.getChat !== "function") {
       return labels;
     }
@@ -481,7 +511,7 @@ export const feishuChatDriver: ChannelDriver = {
       await Promise.all(
         batch.map(async (thread) => {
           try {
-            const chat = await client.getChat!(thread.target);
+            const chat = await client.getChat!(nativeTarget(installation, thread.target)!);
             const name = chat?.name?.replace(/\s+/g, " ").trim();
             if (name) {
               labels.set(`${FEISHU_SOURCE}:${thread.target}`, name);
@@ -500,18 +530,19 @@ export const feishuChatDriver: ChannelDriver = {
     if (!this.capabilities(installation).attention) {
       return attention;
     }
-    const chats = threads.filter((thread) => thread.source === FEISHU_SOURCE);
+    const chats = threads.filter((thread) => this.matchesThread(installation, thread));
     const missing: string[] = [];
+    const scope = JSON.stringify([installation.org_id, installation.id]);
     const statuses = new Map<string, boolean>();
     for (const thread of chats) {
       const messageId = resolveFeishuInbound(
-        thread.target,
-        thread.latest_inbound?.external_id,
+        attentionKey(installation.org_id, installation.id, nativeTarget(installation, thread.target)!),
+        inboundHint(installation, thread),
       );
       if (!messageId) {
         continue;
       }
-      const cached = cachedFeishuReadStatus(messageId);
+      const cached = cachedFeishuReadStatus(messageId, scope);
       if (cached !== undefined) {
         statuses.set(messageId, cached);
       } else {
@@ -520,9 +551,9 @@ export const feishuChatDriver: ChannelDriver = {
     }
     if (missing.length > 0) {
       try {
-        const live = await larkClient(env).readMessageStatus(missing);
+        const live = await larkClient(env, installation).readMessageStatus(missing);
         for (const [id, isRead] of live) {
-          cacheFeishuReadStatus(id, isRead);
+          cacheFeishuReadStatus(id, isRead, scope);
           statuses.set(id, isRead);
         }
       } catch {
@@ -531,11 +562,11 @@ export const feishuChatDriver: ChannelDriver = {
     }
     for (const thread of chats) {
       const messageId = resolveFeishuInbound(
-        thread.target,
-        thread.latest_inbound?.external_id,
+        attentionKey(installation.org_id, installation.id, nativeTarget(installation, thread.target)!),
+        inboundHint(installation, thread),
       );
       const overlay = feishuAttentionOf(
-        thread.target,
+        attentionKey(installation.org_id, installation.id, nativeTarget(installation, thread.target)!),
         messageId ? statuses.get(messageId) : undefined,
       );
       if (overlay) {
@@ -545,27 +576,29 @@ export const feishuChatDriver: ChannelDriver = {
     return attention;
   },
 
-  async ackAttention(_installation, thread) {
-    if (thread.source === FEISHU_SOURCE) {
-      markFeishuChatRead(thread.target);
+  async ackAttention(installation, thread) {
+    if (this.matchesThread(installation, thread)) {
+      markFeishuChatRead(attentionKey(installation.org_id, installation.id, nativeTarget(installation, thread.target)!));
     }
   },
 
   async readReceipts(installation, threads, _host, env) {
+    const scope = JSON.stringify([installation.org_id, installation.id]);
     const receipts = new Map();
     if (!this.capabilities(installation).receipts) {
       return receipts;
     }
-    const client = larkClient(env);
+    const client = larkClient(env, installation);
     if (!client.readMessageUsers) {
       return receipts;
     }
     const wanted: Array<{ external_id: string; messageId: string }> = [];
     for (const thread of threads) {
-      if (thread.source !== FEISHU_SOURCE) {
+      if (!this.matchesThread(installation, thread)) {
         continue;
       }
       for (const outbound of thread.outbound) {
+        if (binding(installation).prefix && !outbound.external_id.startsWith(thread.target + ":")) continue;
         const messageId = feishuSentMessageId(outbound.external_id);
         if (messageId) {
           wanted.push({ external_id: outbound.external_id, messageId });
@@ -577,7 +610,7 @@ export const feishuChatDriver: ChannelDriver = {
     ].slice(0, 8);
     const live = await Promise.all(
       unique.map(async (item) => {
-        const cached = cachedFeishuReceipt(item.messageId);
+        const cached = cachedFeishuReceipt(item.messageId, scope);
         if (cached) {
           return { messageId: item.messageId, receipt: cached };
         }
@@ -585,7 +618,7 @@ export const feishuChatDriver: ChannelDriver = {
           const receipt = receiptFromReadUsers(
             await client.readMessageUsers(item.messageId),
           );
-          cacheFeishuReceipt(item.messageId, receipt);
+          cacheFeishuReceipt(item.messageId, receipt, scope);
           return { messageId: item.messageId, receipt };
         } catch {
           return { messageId: item.messageId, receipt: undefined };
@@ -639,6 +672,7 @@ export const feishuChatDriver: ChannelDriver = {
         cursor,
         limit,
         kinds: catalogChatKinds(values?.kinds),
+        profile: profileName(values?.profile),
         strict: true,
       });
       return {
@@ -648,6 +682,11 @@ export const feishuChatDriver: ChannelDriver = {
     });
   },
 };
+
+function inboundHint(installation: ConnectorInstallation, thread: ConversationThread & { latest_inbound?: { external_id: string } }) {
+  const id = thread.latest_inbound?.external_id;
+  return binding(installation).prefix && !id?.startsWith(thread.target + ":") ? undefined : id;
+}
 
 function catalogChatOption(chat: FeishuChat) {
   const name = chat.name?.trim() || chat.chat_id;
@@ -1000,11 +1039,12 @@ function feishuChatsFromThreads(
     if (!feishuChatDriver.matchesThread(installation, thread)) {
       return [];
     }
-    const prev = known.get(thread.target);
+    const target = nativeTarget(installation, thread.target)!;
+    const prev = known.get(target);
     return [
       {
-        chat_id: thread.target,
-        name: feishuChatName(installation.config, thread.target) ?? prev?.name,
+        chat_id: target,
+        name: feishuChatName(installation.config, target) ?? prev?.name,
         chat_mode: prev?.chat_mode,
       },
     ];
@@ -1070,6 +1110,7 @@ async function mountFeishuChats(
     await host.plugin(feishuChatPlugin, {
       installation_id: installation.id,
       org_id: installation.org_id,
+      prefix: binding(installation).prefix,
       chats: missing,
       command: env.REGENIC_LARK_CLI,
       env,
@@ -1103,11 +1144,14 @@ function feishuChatName(
   return names[index];
 }
 
-function larkClient(env: NodeJS.ProcessEnv): LarkCliClient {
+function larkClient(env: NodeJS.ProcessEnv, installation: ConnectorInstallation): LarkCliClient {
+  const { profile, ref } = binding(installation);
   return new LarkCliClient({
+    profile, expectedRef: ref,
+    cacheScope: JSON.stringify([installation.org_id, installation.id, installation.updated_at]),
     command: env.REGENIC_LARK_CLI,
     env,
-    userToken: createLarkUserTokenSource({
+    userToken: profile ? undefined : createLarkUserTokenSource({
       command: env.REGENIC_LARK_CLI,
       env,
       spawn: spawnLarkProcess,
