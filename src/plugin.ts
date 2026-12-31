@@ -80,6 +80,7 @@ export const feishuChatPlugin = definePlugin<FeishuChatPluginConfig>({
           config.installation_id,
           new FeishuChatEgress(client, {
             installation_id: config.installation_id,
+            scope_id: (config.prefix ?? "") + chatId,
             chat_id: chatId,
           }),
           feishuStreamKey(chatId),

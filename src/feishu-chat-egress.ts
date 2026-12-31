@@ -25,6 +25,7 @@ const IMAGE_MEDIA = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 
 export interface FeishuChatEgressOptions {
   installation_id: string;
+  scope_id?: string;
   chat_id: string;
 }
 
@@ -49,6 +50,10 @@ export class FeishuChatEgress implements EgressAdapter {
   async send(intent: SendIntent): Promise<DeliveryReceipt> {
     if (intent.installation_id !== this.options.installation_id) {
       throw new FeishuApiError("Send intent installation does not match the Feishu adapter");
+    }
+    const scope = intent.target?.scope_id;
+    if (scope !== undefined && scope !== (this.options.scope_id ?? this.options.chat_id)) {
+      throw new FeishuApiError("Send target does not match the bound conversation");
     }
     const parts = outgoingPartsFromContent(intent.content);
     if (!parts.text && parts.images.length === 0 && parts.files.length === 0) {
